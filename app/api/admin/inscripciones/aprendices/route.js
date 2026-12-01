@@ -842,6 +842,29 @@ async function obtenerHistorial(
     : []
 }
 
+// Excepción explícita para matrículas históricas que nunca iniciaron formación.
+// Se registra en las observaciones del Control RUNT original (sin alterar estados).
+const MARCA_NO_CURSADA='[CEA_MATRICULA_HISTORICA_NO_CURSADA]'
+const esNoCursada=control=>String(control?.observaciones||'').includes(MARCA_NO_CURSADA)
+async function controlesExcepcionHistorica(supabase,historial) {
+  const ids=(historial||[]).map(r=>Number(r.id)).filter(Number.isSafeInteger)
+  if(!ids.length)return {excluidas:new Set(),controles:new Map()}
+  const {data,error}=await supabase.from('control_runt')
+    .select('id,matricula_id,numero_proceso,estado_registro,fecha_registro,estado_certificacion,fecha_certificacion,observaciones,created_at')
+    .in('matricula_id',ids).order('numero_proceso',{ascending:false})
+    .order('created_at',{ascending:false})
+  if(error)throw new Error('No fue posible comprobar las excepciones históricas: '+error.message)
+  const controles=new Map()
+  for(const c of data||[])if(!controles.has(String(c.matricula_id)))controles.set(String(c.matricula_id),c)
+  const excluidas=new Set((historial||[]).filter(r=>
+    esNoCursada(controles.get(String(r.id)))).map(r=>Number(r.id)))
+  return {excluidas,controles}
+}
+async function historialHabilitadoMatricula(supabase,historial) {
+  const {excluidas,controles}=await controlesExcepcionHistorica(supabase,historial)
+  return {historico:(historial||[]).filter(r=>!excluidas.has(Number(r.id))),excluidas,controles}
+}
+
 // =========================================================
 // BLOQUEO DE NUEVA MATRÍCULA POR CERTIFICACIÓN PENDIENTE
 // Una matrícula anterior no certificada requiere revisión del expediente.
@@ -3657,10 +3680,12 @@ export async function GET(
           supabase,
           documento
         )
-      const restriccionNuevaMatricula = await verificarCertificacionHistorial(supabase, historial)
+      const habilitacion=await historialHabilitadoMatricula(supabase,historial)
+      const restriccionNuevaMatricula = await verificarCertificacionHistorial(supabase, habilitacion.historico)
+      restriccionNuevaMatricula.matriculas_no_cursadas=[...habilitacion.excluidas]
       restriccionNuevaMatricula.categorias_bloqueadas = categoriasBloqueadasPorPendientes(
         restriccionNuevaMatricula.pendientes,
-        extraerCategoriasHistorial(historial)
+        extraerCategoriasHistorial(habilitacion.historico)
       )
       restriccionNuevaMatricula.bloqueada = restriccionNuevaMatricula.categorias_bloqueadas.length > 0
 
@@ -3684,6 +3709,7 @@ export async function GET(
         const continuaciones = continuacionesHistorial.filter(c => String(c.matricula_id) === String(item.id))
         return {
           ...item,
+          declarada_no_cursada:habilitacion.excluidas.has(Number(item.id)),
           estado_runt: estadoConContinuacionPendiente(
             calcularEstadoOperativoRunt(control), control, continuaciones
           ),
@@ -4155,6 +4181,63 @@ export async function POST(
       normalizarTexto(
         body?.accion
       ).toLowerCase()
+
+    // =====================================================
+    // DECLARAR INSCRIPCIÓN HISTÓRICA NO CURSADA
+    // =====================================================
+    if(accion==='declarar_matricula_historica_no_cursada'){
+      const id=Number(body?.matricula_id)
+      const motivo=normalizarTexto(body?.motivo)
+      const responsable=normalizarTexto(body?.usuario)
+      if(!Number.isSafeInteger(id)||id<=0||motivo.length<15||!responsable)
+        return NextResponse.json({status:'error',
+          message:'Seleccione la matrícula e indique responsable y justificación (mínimo 15 caracteres).'}, {status:400})
+      const {data:matricula,error:errorMatricula}=await supabase.from('aprendices')
+        .select('id,documento,consecutivo,fecha_matricula,categorias')
+        .eq('id',id).maybeSingle()
+      if(errorMatricula)throw errorMatricula
+      if(!matricula)return NextResponse.json({status:'error',message:'Matrícula no encontrada.'},{status:404})
+      // Se limita a inscripciones de años anteriores, nunca matrículas recientes.
+      if(!matricula.fecha_matricula || String(matricula.fecha_matricula).slice(0,4)>=fechaBogotaInscripciones().slice(0,4))
+        return NextResponse.json({status:'error',message:'Solo pueden revisarse matrículas de años anteriores.'},{status:409})
+      const {data:controles,error:errorControles}=await supabase.from('control_runt')
+        .select('id,matricula_id,numero_proceso,estado_registro,fecha_registro,estado_certificacion,fecha_certificacion,observaciones,created_at')
+        .eq('matricula_id',id).order('numero_proceso',{ascending:false})
+        .order('created_at',{ascending:false})
+      if(errorControles)throw errorControles
+      if(controles?.length!==1)return NextResponse.json({status:'error',
+        message:'La matrícula tiene cero o múltiples procesos RUNT. Requiere revisión administrativa individual.'},{status:409})
+      const control=controles[0]
+      if(esNoCursada(control))return NextResponse.json({status:'error',
+        message:'Esta matrícula ya fue declarada no cursada.'},{status:409})
+      if(String(control.estado_registro||'').toUpperCase()!=='PENDIENTE'||
+         String(control.estado_certificacion||'').toUpperCase()!=='PENDIENTE'||
+         control.fecha_registro||control.fecha_certificacion)
+        return NextResponse.json({status:'error',
+          message:'Existe actividad o certificación RUNT; no procede la declaración.'},{status:409})
+      for(const tabla of ['programacion_clases','control_sicov','control_siet']){
+        const {count,error}=await supabase.from(tabla).select('id',{count:'exact',head:true})
+          .eq('matricula_id',id)
+        if(error)throw new Error('No fue posible verificar '+tabla+': '+error.message)
+        if(count!==0)return NextResponse.json({status:'error',
+          message:'La matrícula tiene registros en '+tabla+'. No puede declararse no cursada.'},{status:409})
+      }
+      const registro=MARCA_NO_CURSADA+' FECHA: '+new Date().toISOString()+
+        ' | RESPONSABLE: '+responsable+' | MOTIVO: '+motivo
+      const anterior=String(control.observaciones||'')
+      const nuevas=[anterior,registro].filter(Boolean).join('\n')
+      let consulta=supabase.from('control_runt').update({observaciones:nuevas})
+        .eq('id',control.id).eq('estado_registro','PENDIENTE')
+        .eq('estado_certificacion','PENDIENTE')
+      consulta=anterior?consulta.eq('observaciones',anterior):consulta.is('observaciones',null)
+      const {data:actualizado,error:errorGuardar}=await consulta.select('id').maybeSingle()
+      if(errorGuardar)throw errorGuardar
+      if(!actualizado)return NextResponse.json({status:'error',
+        message:'El control cambió durante la revisión. Actualice el historial.'},{status:409})
+      return NextResponse.json({status:'success',
+        message:'Matrícula histórica declarada no cursada. Se conserva el historial y ahora puede revisarse una nueva inscripción.',
+        data:{matricula_id:id,consecutivo:matricula.consecutivo}})
+    }
 
     // =====================================================
     // CORRECCIÓN DE DATOS DEL EXPEDIENTE
@@ -4745,10 +4828,12 @@ export async function POST(
     // A2 independiente: un curso de automóvil pendiente no impide
     // matricularse por primera vez en A2. Un A2 pendiente tampoco
     // bloquea una categoría de automóvil admisible por progresión.
-    const restriccionNuevaMatricula = await verificarCertificacionHistorial(supabase, historial)
+    const habilitacion=await historialHabilitadoMatricula(supabase,historial)
+    const historialParaReglas=habilitacion.historico
+    const restriccionNuevaMatricula = await verificarCertificacionHistorial(supabase, historialParaReglas)
     const bloqueadas = categoriasBloqueadasPorPendientes(
       restriccionNuevaMatricula.pendientes,
-      extraerCategoriasHistorial(historial)
+      extraerCategoriasHistorial(historialParaReglas)
     )
     if (categorias.some(categoria => bloqueadas.includes(categoria))) {
       return NextResponse.json({
@@ -4768,7 +4853,7 @@ export async function POST(
 
     for (
       const registro of
-        historial
+        historialParaReglas
     ) {
       const existentes =
         limpiarCategorias(
@@ -4788,7 +4873,7 @@ export async function POST(
 
     // Validación de progresión compartida con Nueva Matrícula.
     // No se infiere licencia expedida de la existencia de una matrícula.
-    const historialCategorias = extraerCategoriasHistorial(historial)
+    const historialCategorias = extraerCategoriasHistorial(historialParaReglas)
     const fechaNacimiento = normalizarTexto(body?.fecha_nacimiento)
     let edadMatricula = null
     if (/^\d{4}-\d{2}-\d{2}$/.test(fechaNacimiento)) {
