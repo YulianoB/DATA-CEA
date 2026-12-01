@@ -4928,17 +4928,17 @@ export async function POST(
     // matricularse por primera vez en A2. Un A2 pendiente tampoco
     // bloquea una categoría de automóvil admisible por progresión.
     const habilitacion=await historialHabilitadoMatricula(supabase,historial)
-    const historialParaReglas=habilitacion.historico
     const repeticionId=Number(body?.repeticion_matricula_origen_id)
     const repeticion=habilitacion.repetibles.get(repeticionId)
+    // Sin seleccionar explícitamente la matrícula de origen no se excluye
+    // ninguna matrícula autorizada de las reglas ni del historial.
+    const historialParaReglas=repeticionId
+      ? historial.filter(r=>!habilitacion.excluidas.has(Number(r.id))&&Number(r.id)!==repeticionId)
+      : historial.filter(r=>!habilitacion.excluidas.has(Number(r.id)))
     if(repeticionId && (!repeticion || categorias.length!==1 ||
         categorias[0]!==repeticion.categoria))
       return NextResponse.json({status:'error',
         message:'La autorización de repetición no está vigente o no corresponde a la categoría solicitada.'},{status:409})
-    if(repeticion && (!repeticionId || categorias.length!==1 ||
-        categorias[0]!==repeticion.categoria))
-      return NextResponse.json({status:'error',
-        message:'Seleccione la repetición autorizada y su categoría exacta.'},{status:409})
     const restriccionNuevaMatricula = await verificarCertificacionHistorial(supabase, historialParaReglas)
     const bloqueadas = categoriasBloqueadasPorPendientes(
       restriccionNuevaMatricula.pendientes,
