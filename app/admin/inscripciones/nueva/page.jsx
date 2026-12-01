@@ -626,6 +626,45 @@ export default function NuevaInscripcionPage() {
   const [guardandoContinuacion, setGuardandoContinuacion] = useState(false)
   const [resultadoContinuacion, setResultadoContinuacion] = useState(null)
   const [revisionAntecedentes, setRevisionAntecedentes] = useState('')
+  const [matriculaNoCursada,setMatriculaNoCursada]=useState(null)
+  const [motivoNoCursada,setMotivoNoCursada]=useState('')
+  const [guardandoNoCursada,setGuardandoNoCursada]=useState(false)
+  const confirmarNoCursada=async()=>{
+    if(!matriculaNoCursada || guardandoNoCursada || motivoNoCursada.trim().length<15 || !user)return
+    setGuardandoNoCursada(true)
+    try{
+      await fetchJsonSeguro(API_URL,{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({
+          accion:'declarar_matricula_historica_no_cursada',
+          nit:obtenerNitUsuario(user),
+          matricula_id:matriculaNoCursada.id,
+          motivo:motivoNoCursada.trim(),
+          usuario:nombreUsuario(user),
+        }),
+      })
+      setPrevMatriculas(prev=>prev.map(item=>item.id===matriculaNoCursada.id
+        ? {...item,declarada_no_cursada:true}:item))
+      // La declaración excluye esa categoría del historial de progresión.
+      const pendientes=(restriccionNuevaMatricula.pendientes||[])
+        .filter(p=>Number(p.matricula_id)!==Number(matriculaNoCursada.id))
+      const historialVigente=prevMatriculas
+        .filter(item=>item.id!==matriculaNoCursada.id&&!item.declarada_no_cursada)
+      const categorias=[...new Set(historialVigente.flatMap(item=>
+        Array.isArray(item.categorias)?item.categorias:(item.categoria?[item.categoria]:[])))]
+      // Reglas definitivas vuelven a validarse en el servidor al guardar.
+      const bloqueadas=pendientes.some(p=>(p.categorias||[]).some(cat=>cat!=='A2'))
+        ? CATS_TODAS.filter(cat=>cat!=='A2'||categorias.includes('A2')):[]
+      setRestriccionNuevaMatricula(prev=>({
+        ...prev,pendientes,categorias_bloqueadas:bloqueadas,bloqueada:bloqueadas.length>0,
+      }))
+      setMatriculaNoCursada(null)
+      setMotivoNoCursada('')
+      toast.success('Declaración registrada. Ya puede seleccionar una categoría admisible.')
+    }catch(e){toast.error(e.message||'No fue posible registrar la declaración.')}
+    finally{setGuardandoNoCursada(false)}
+  }
+
   const ultimaConsultaModalRef = useRef('')
   const documentoConsultaActualRef = useRef('')
 
@@ -927,6 +966,7 @@ export default function NuevaInscripcionPage() {
             prevMatriculas ||
             []
         ) {
+          if(registro?.declarada_no_cursada)continue
           const categorias =
             Array.isArray(
               registro
@@ -5029,6 +5069,10 @@ const guardar =
               <div className="overflow-hidden rounded-lg border border-slate-300">
                 {prevMatriculas.map(item => {
                   const estado = item.estado_runt?.estado || 'SIN_CONTROL'
+                  const habilitarNoCursada=!item.declarada_no_cursada &&
+                    (item.categorias||[]).some(cat=>cat!=='A2') &&
+                    String(item.fecha_matricula||'').slice(0,4)<new Intl.DateTimeFormat('en-CA',{timeZone:'America/Bogota',year:'numeric'}).format(new Date()) &&
+                    item.estado_runt?.estado==='PENDIENTE_RUNT'
                   const etiqueta = estado === 'CERTIFICADO' ? 'Certificada'
                     : estado === 'VENCIDO' ? 'Vencida'
                     : ['EN_PROCESO', 'POR_VENCER'].includes(estado) ? 'Vigente'
@@ -5051,8 +5095,18 @@ const guardar =
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <span className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${color}`}>
-                          {etiqueta}
+                          {item.declarada_no_cursada?'Histórica no cursada':etiqueta}
                         </span>
+                        {habilitarNoCursada && (
+                          <button type="button" onClick={()=>{
+                            setMatriculaNoCursada(item)
+                            setMotivoNoCursada('')
+                            setModalAntecedentes(false)
+                          }}
+                            className="rounded border border-[#173A57] px-3 py-1.5 text-xs font-semibold text-[#173A57] hover:bg-blue-50">
+                            Declarar no cursada
+                          </button>
+                        )}
                         {estado === 'VENCIDO' && !item.estado_runt?.continuacion_pendiente && (
                           <button type="button"
                             onClick={() => {
@@ -5093,6 +5147,45 @@ const guardar =
         </div>
       )}
 
+
+      {matriculaNoCursada && (
+        <div className="fixed inset-0 z-[125] flex items-center justify-center bg-black/50 p-4"
+          role="dialog" aria-modal="true" aria-label="Declarar matrícula histórica no cursada">
+          <div className="w-full max-w-lg overflow-hidden rounded-xl bg-white shadow-2xl">
+            <div className="flex items-center justify-between bg-[#173A57] p-4 text-white">
+              <h3 className="text-sm font-bold">Declarar matrícula histórica no cursada</h3>
+              <button type="button" disabled={guardandoNoCursada}
+                onClick={()=>{setMatriculaNoCursada(null);setModalAntecedentes(true)}}
+                className="rounded border border-white/40 px-2 py-1 disabled:opacity-50"
+                aria-label="Cerrar">✕</button>
+            </div>
+            <div className="space-y-3 p-4 text-sm">
+              <p><strong>Matrícula:</strong> {matriculaNoCursada.consecutivo} · {(matriculaNoCursada.categorias||[]).join(' / ')}</p>
+              <p className="rounded border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                Esta declaración solo procede cuando se ha comprobado que no hubo clases ni registros de formación.
+                Conserva el historial, los estados RUNT y las obligaciones financieras.
+                Revise los soportes físicos y externos antes de confirmar.
+              </p>
+              <label className="block text-xs font-semibold">Motivo administrativo y soportes revisados *
+                <textarea rows={4} value={motivoNoCursada} disabled={guardandoNoCursada}
+                  onChange={e=>setMotivoNoCursada(e.target.value)}
+                  placeholder="Indique por qué se determina que el curso no fue realizado y qué soportes se revisaron."
+                  className="mt-1 w-full rounded border border-slate-300 p-2 font-normal"/>
+              </label>
+              <div className="flex justify-end gap-2">
+                <button type="button" disabled={guardandoNoCursada}
+                  onClick={()=>{setMatriculaNoCursada(null);setModalAntecedentes(true)}}
+                  className="rounded border px-3 py-2 text-xs">Cancelar</button>
+                <button type="button" disabled={guardandoNoCursada||motivoNoCursada.trim().length<15}
+                  onClick={confirmarNoCursada}
+                  className="rounded bg-[#173A57] px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
+                  {guardandoNoCursada?'Guardando...':'Confirmar declaración'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* La continuación nace en Nueva Matrícula, sin duplicar aprendices. */}
       {matriculaContinuar && (
