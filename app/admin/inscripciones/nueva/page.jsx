@@ -629,6 +629,36 @@ export default function NuevaInscripcionPage() {
   const [matriculaNoCursada,setMatriculaNoCursada]=useState(null)
   const [motivoNoCursada,setMotivoNoCursada]=useState('')
   const [guardandoNoCursada,setGuardandoNoCursada]=useState(false)
+  const [matriculaRepetir,setMatriculaRepetir]=useState(null)
+  const [motivoRepeticion,setMotivoRepeticion]=useState('')
+  const [runtRevisadoRepeticion,setRuntRevisadoRepeticion]=useState(false)
+  const [guardandoRepeticion,setGuardandoRepeticion]=useState(false)
+  const autorizarRepeticion=async()=>{
+    if(!matriculaRepetir||!user||guardandoRepeticion||motivoRepeticion.trim().length<20||!runtRevisadoRepeticion)return
+    setGuardandoRepeticion(true)
+    try{
+      await fetchJsonSeguro(API_URL,{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({accion:'autorizar_repeticion_curso',nit:obtenerNitUsuario(user),
+          matricula_id:matriculaRepetir.id,motivo:motivoRepeticion.trim(),
+          confirmacion_runt_externo:true,usuario:nombreUsuario(user)}),
+      })
+      const pendientes=(restriccionNuevaMatricula.pendientes||[])
+        .filter(p=>Number(p.matricula_id)!==Number(matriculaRepetir.id))
+      const categoriasHistoricas=prevMatriculas.filter(r=>r.id!==matriculaRepetir.id&&!r.declarada_no_cursada)
+        .flatMap(r=>Array.isArray(r.categorias)?r.categorias:[])
+      const bloqueadas=pendientes.some(p=>(p.categorias||[]).some(c=>c!=='A2'))
+        ? CATS_TODAS.filter(c=>c!=='A2'||categoriasHistoricas.includes('A2')):[]
+      setPrevMatriculas(prev=>prev.map(r=>r.id===matriculaRepetir.id?{...r,repeticion_autorizada:true}:r))
+      setRestriccionNuevaMatricula(prev=>({...prev,pendientes,categorias_bloqueadas:bloqueadas,
+        bloqueada:bloqueadas.length>0}))
+      setMatriculaRepetir(null)
+      setMotivoRepeticion('')
+      setRuntRevisadoRepeticion(false)
+      toast.success('Repetición autorizada. Seleccione la misma categoría para crear una matrícula nueva.')
+    }catch(e){toast.error(e.message||'No se pudo autorizar la repetición.')}
+    finally{setGuardandoRepeticion(false)}
+  }
   const confirmarNoCursada=async()=>{
     if(!matriculaNoCursada || guardandoNoCursada || motivoNoCursada.trim().length<15 || !user)return
     setGuardandoNoCursada(true)
@@ -966,7 +996,7 @@ export default function NuevaInscripcionPage() {
             prevMatriculas ||
             []
         ) {
-          if(registro?.declarada_no_cursada)continue
+          if(registro?.declarada_no_cursada || registro?.repeticion_autorizada)continue
           const categorias =
             Array.isArray(
               registro
@@ -3116,6 +3146,9 @@ const guardar =
             [
               ...form.categorias,
             ],
+          repeticion_matricula_origen_id: prevMatriculas.find(r=>r.repeticion_autorizada&&
+            form.categorias.length===1&&
+            (Array.isArray(r.categorias)?r.categorias:[]).includes(form.categorias[0]))?.id || null,
 
           nit,
 
@@ -5069,6 +5102,11 @@ const guardar =
               <div className="overflow-hidden rounded-lg border border-slate-300">
                 {prevMatriculas.map(item => {
                   const estado = item.estado_runt?.estado || 'SIN_CONTROL'
+                  const habilitarRepeticion=!item.declarada_no_cursada && !item.repeticion_autorizada &&
+                    (item.categorias||[]).length===1 &&
+                    item.estado_runt?.estado!=='CERTIFICADO' &&
+                    item.fecha_matricula &&
+                    (Date.now()-Date.parse(item.fecha_matricula+'T00:00:00Z'))>=90*86400000
                   const habilitarNoCursada=!item.declarada_no_cursada &&
                     (item.categorias||[]).some(cat=>cat!=='A2') &&
                     String(item.fecha_matricula||'').slice(0,4)<new Intl.DateTimeFormat('en-CA',{timeZone:'America/Bogota',year:'numeric'}).format(new Date()) &&
@@ -5095,8 +5133,18 @@ const guardar =
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <span className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${color}`}>
-                          {item.declarada_no_cursada?'Histórica no cursada':etiqueta}
+                          {item.declarada_no_cursada?'Histórica no cursada':item.repeticion_autorizada?'Repetición autorizada':etiqueta}
                         </span>
+                        {habilitarRepeticion && (
+                          <button type="button" onClick={()=>{
+                            setMatriculaRepetir(item)
+                            setMotivoRepeticion('')
+                            setRuntRevisadoRepeticion(false)
+                            setModalAntecedentes(false)
+                          }} className="rounded border border-[#173A57] px-3 py-1.5 text-xs font-semibold text-[#173A57] hover:bg-blue-50">
+                            Autorizar repetición
+                          </button>
+                        )}
                         {habilitarNoCursada && (
                           <button type="button" onClick={()=>{
                             setMatriculaNoCursada(item)
@@ -5180,6 +5228,49 @@ const guardar =
                   onClick={confirmarNoCursada}
                   className="rounded bg-[#173A57] px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
                   {guardandoNoCursada?'Guardando...':'Confirmar declaración'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {matriculaRepetir && (
+        <div className="fixed inset-0 z-[125] flex items-center justify-center bg-black/50 p-4"
+          role="dialog" aria-modal="true" aria-label="Autorizar nueva matrícula por repetición">
+          <div className="w-full max-w-lg overflow-hidden rounded-xl bg-white shadow-2xl">
+            <div className="flex items-center justify-between bg-[#173A57] p-4 text-white">
+              <h3 className="text-sm font-bold">Autorizar nueva matrícula por repetición</h3>
+              <button type="button" disabled={guardandoRepeticion}
+                onClick={()=>{setMatriculaRepetir(null);setModalAntecedentes(true)}}
+                className="rounded border border-white/40 px-2 py-1 disabled:opacity-50" aria-label="Cerrar">✕</button>
+            </div>
+            <div className="space-y-3 p-4 text-sm">
+              <p><strong>Matrícula anterior:</strong> {matriculaRepetir.consecutivo} · {(matriculaRepetir.categorias||[]).join(' / ')}</p>
+              <p className="rounded border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                Autorice únicamente si verificó en el RUNT externo que el curso anterior perdió vigencia
+                sin certificación. Se conservarán matrícula, pagos y controles anteriores. La nueva matrícula
+                generará un nuevo consecutivo y una obligación independiente.
+              </p>
+              <label className="flex items-start gap-2 text-xs">
+                <input type="checkbox" checked={runtRevisadoRepeticion} disabled={guardandoRepeticion}
+                  onChange={e=>setRuntRevisadoRepeticion(e.target.checked)}/>
+                <span>Confirmo que revisé el proceso anterior en el RUNT externo y que corresponde empezar un curso nuevo.</span>
+              </label>
+              <label className="block text-xs font-semibold">Justificación y soporte administrativo *
+                <textarea rows={4} value={motivoRepeticion} disabled={guardandoRepeticion}
+                  onChange={e=>setMotivoRepeticion(e.target.value)}
+                  placeholder="Explique el vencimiento del proceso y los soportes revisados."
+                  className="mt-1 w-full rounded border border-slate-300 p-2 font-normal"/>
+              </label>
+              <div className="flex justify-end gap-2">
+                <button type="button" disabled={guardandoRepeticion}
+                  onClick={()=>{setMatriculaRepetir(null);setModalAntecedentes(true)}}
+                  className="rounded border px-3 py-2 text-xs">Cancelar</button>
+                <button type="button" onClick={autorizarRepeticion}
+                  disabled={guardandoRepeticion||motivoRepeticion.trim().length<20||!runtRevisadoRepeticion}
+                  className="rounded bg-[#173A57] px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
+                  {guardandoRepeticion?'Guardando...':'Autorizar nueva matrícula'}
                 </button>
               </div>
             </div>
