@@ -845,6 +845,8 @@ async function obtenerHistorial(
 // Excepción explícita para matrículas históricas que nunca iniciaron formación.
 // Se registra en las observaciones del Control RUNT original (sin alterar estados).
 const MARCA_NO_CURSADA='[CEA_MATRICULA_HISTORICA_NO_CURSADA]'
+const MARCA_REPETICION='[CEA_REPETICION_CURSO_AUTORIZADA]'
+const esRepeticionAutorizada=c=>String(c?.observaciones||'').includes(MARCA_REPETICION)
 const esNoCursada=control=>String(control?.observaciones||'').includes(MARCA_NO_CURSADA)
 async function controlesExcepcionHistorica(supabase,historial) {
   const ids=(historial||[]).map(r=>Number(r.id)).filter(Number.isSafeInteger)
@@ -858,11 +860,38 @@ async function controlesExcepcionHistorica(supabase,historial) {
   for(const c of data||[])if(!controles.has(String(c.matricula_id)))controles.set(String(c.matricula_id),c)
   const excluidas=new Set((historial||[]).filter(r=>
     esNoCursada(controles.get(String(r.id)))).map(r=>Number(r.id)))
-  return {excluidas,controles}
+  // Una autorización de repetición solo sirve una vez: cuando se crea el
+  // nuevo control vinculado al anterior, deja de desbloquear la categoría.
+  const candidatos=[...controles.values()].filter(c=>esRepeticionAutorizada(c))
+  const usados=new Set()
+  if(candidatos.length){
+    const {data:enlaces,error:errorEnlaces}=await supabase.from('control_runt')
+      .select('control_runt_anterior_id').in('control_runt_anterior_id',candidatos.map(c=>c.id))
+    if(errorEnlaces)throw new Error('No fue posible comprobar repetición anterior: '+errorEnlaces.message)
+    for(const enlace of enlaces||[])usados.add(Number(enlace.control_runt_anterior_id))
+  }
+  const repetibles=new Map()
+  for(const r of historial||[]){
+    const control=controles.get(String(r.id))
+    if(control&&esRepeticionAutorizada(control)&&!usados.has(Number(control.id))&&
+       !excluidas.has(Number(r.id))){
+      // No permitir usar una autorización vieja si existe otra matrícula
+      // posterior en la misma categoría.
+      const cat=extraerCategoriasHistorial([r])
+      if(cat.length===1 && !(historial||[]).some(otro=>
+        Number(otro.id)!==Number(r.id)&&
+        extraerCategoriasHistorial([otro]).includes(cat[0])&&
+        (String(otro.fecha_matricula||'')>String(r.fecha_matricula||'')||
+        (String(otro.fecha_matricula||'')===String(r.fecha_matricula||'')&&Number(otro.id)>Number(r.id)))))
+        repetibles.set(Number(r.id),{categoria:cat[0],control_id:control.id})
+    }
+  }
+  return {excluidas,controles,repetibles}
 }
 async function historialHabilitadoMatricula(supabase,historial) {
-  const {excluidas,controles}=await controlesExcepcionHistorica(supabase,historial)
-  return {historico:(historial||[]).filter(r=>!excluidas.has(Number(r.id))),excluidas,controles}
+  const {excluidas,controles,repetibles}=await controlesExcepcionHistorica(supabase,historial)
+  return {historico:(historial||[]).filter(r=>!excluidas.has(Number(r.id))&&!repetibles.has(Number(r.id))),
+    excluidas,controles,repetibles}
 }
 
 // =========================================================
@@ -2415,10 +2444,12 @@ async function crearControlesRunt(
           1,
 
         control_runt_anterior_id:
-          null,
+          body?._repeticion_control_anterior_id || null,
 
         motivo_reproceso:
-          null,
+          body?._repeticion_control_anterior_id
+            ? 'NUEVA MATRÍCULA POR REPETICIÓN. Matrícula anterior ID '+body._repeticion_matricula_anterior_id
+            : null,
 
         fecha_reinicio:
           null,
@@ -3683,6 +3714,7 @@ export async function GET(
       const habilitacion=await historialHabilitadoMatricula(supabase,historial)
       const restriccionNuevaMatricula = await verificarCertificacionHistorial(supabase, habilitacion.historico)
       restriccionNuevaMatricula.matriculas_no_cursadas=[...habilitacion.excluidas]
+      restriccionNuevaMatricula.repeticiones_autorizadas=[...habilitacion.repetibles.keys()]
       restriccionNuevaMatricula.categorias_bloqueadas = categoriasBloqueadasPorPendientes(
         restriccionNuevaMatricula.pendientes,
         extraerCategoriasHistorial(habilitacion.historico)
@@ -3710,6 +3742,7 @@ export async function GET(
         return {
           ...item,
           declarada_no_cursada:habilitacion.excluidas.has(Number(item.id)),
+          repeticion_autorizada:habilitacion.repetibles.has(Number(item.id)),
           estado_runt: estadoConContinuacionPendiente(
             calcularEstadoOperativoRunt(control), control, continuaciones
           ),
@@ -4181,6 +4214,72 @@ export async function POST(
       normalizarTexto(
         body?.accion
       ).toLowerCase()
+
+    // =====================================================
+    // AUTORIZAR UNA NUEVA MATRÍCULA POR REPETICIÓN DEL MISMO CURSO
+    // Sin certificar ni reescribir el proceso RUNT histórico.
+    // =====================================================
+    if(accion==='autorizar_repeticion_curso'){
+      const id=Number(body?.matricula_id)
+      const motivo=normalizarTexto(body?.motivo)
+      const usuario=normalizarTexto(body?.usuario)
+      if(!Number.isSafeInteger(id)||id<=0||motivo.length<20||!usuario||
+         body?.confirmacion_runt_externo!==true)
+        return NextResponse.json({status:'error',
+          message:'Debe confirmar la revisión del RUNT externo e indicar responsable y motivo (mínimo 20 caracteres).'}, {status:400})
+      const {data:matricula,error:eMatricula}=await supabase.from('aprendices')
+        .select('id,documento,consecutivo,categorias,fecha_matricula').eq('id',id).maybeSingle()
+      if(eMatricula)throw eMatricula
+      if(!matricula)return NextResponse.json({status:'error',message:'Matrícula no encontrada.'},{status:404})
+      const cats=extraerCategoriasHistorial([matricula])
+      if(cats.length!==1)return NextResponse.json({status:'error',
+        message:'La autorización requiere una matrícula original de una sola categoría.'},{status:409})
+      const antiguedad=Math.floor((Date.parse(fechaBogotaInscripciones()+'T00:00:00Z')-
+        Date.parse(String(matricula.fecha_matricula||'').slice(0,10)+'T00:00:00Z'))/86400000)
+      if(!Number.isFinite(antiguedad)||antiguedad<90)
+        return NextResponse.json({status:'error',
+          message:'La matrícula original debe tener al menos 90 días. Revise el proceso vigente.'},{status:409})
+      const {data:controles,error:eControles}=await supabase.from('control_runt')
+        .select('id,estado_certificacion,fecha_certificacion,observaciones,numero_proceso')
+        .eq('matricula_id',id).order('numero_proceso',{ascending:false})
+      if(eControles)throw eControles
+      if(controles?.length!==1)return NextResponse.json({status:'error',
+        message:'Se requiere una sola ficha RUNT histórica; revise individualmente los procesos múltiples.'},{status:409})
+      const control=controles[0]
+      if(String(control.estado_certificacion||'').toUpperCase()==='CERTIFICADO'||control.fecha_certificacion||
+         esNoCursada(control)||esRepeticionAutorizada(control))
+        return NextResponse.json({status:'error',
+          message:'El curso está certificado o ya tiene una declaración administrativa registrada.'},{status:409})
+      const {count,error:eUso}=await supabase.from('control_runt')
+        .select('id',{head:true,count:'exact'}).eq('control_runt_anterior_id',control.id)
+      if(eUso)throw eUso
+      if(count)return NextResponse.json({status:'error',
+        message:'Este proceso RUNT ya tiene una repetición vinculada.'},{status:409})
+      const {data:otras,error:eOtras}=await supabase.from('aprendices')
+        .select('id,categorias,fecha_matricula').eq('documento',matricula.documento)
+      if(eOtras)throw eOtras
+      if((otras||[]).some(otro=>Number(otro.id)!==id&&
+         extraerCategoriasHistorial([otro]).includes(cats[0])&&
+         (String(otro.fecha_matricula||'')>String(matricula.fecha_matricula||'')||
+          (String(otro.fecha_matricula||'')===String(matricula.fecha_matricula||'')&&Number(otro.id)>id))))
+        return NextResponse.json({status:'error',
+          message:'Ya existe una matrícula posterior de esa categoría. Revise el expediente.'},{status:409})
+      const anterior=control.observaciones
+      const texto=MARCA_REPETICION+' FECHA: '+new Date().toISOString()+
+        ' | RESPONSABLE: '+usuario+' | CATEGORIA: '+cats[0]+
+        ' | RUNT EXTERNO REVISADO: SI | JUSTIFICACION: '+motivo
+      const nuevas=[anterior,texto].filter(Boolean).join('\n')
+      let q=supabase.from('control_runt').update({observaciones:nuevas})
+        .eq('id',control.id).eq('estado_certificacion',control.estado_certificacion)
+      q=anterior===null?q.is('observaciones',null):q.eq('observaciones',anterior)
+      const {data:actualizada,error:eActualizar}=await q.select('id').maybeSingle()
+      if(eActualizar)throw eActualizar
+      if(!actualizada)return NextResponse.json({status:'error',
+        message:'El control cambió durante la autorización. Vuelva a consultar.'},{status:409})
+      return NextResponse.json({status:'success',
+        message:'Repetición autorizada para una nueva matrícula '+cats[0]+'. Se conserva el expediente anterior.',
+        data:{matricula_id:id,categoria:cats[0]}})
+    }
 
     // =====================================================
     // DECLARAR INSCRIPCIÓN HISTÓRICA NO CURSADA
@@ -4830,6 +4929,16 @@ export async function POST(
     // bloquea una categoría de automóvil admisible por progresión.
     const habilitacion=await historialHabilitadoMatricula(supabase,historial)
     const historialParaReglas=habilitacion.historico
+    const repeticionId=Number(body?.repeticion_matricula_origen_id)
+    const repeticion=habilitacion.repetibles.get(repeticionId)
+    if(repeticionId && (!repeticion || categorias.length!==1 ||
+        categorias[0]!==repeticion.categoria))
+      return NextResponse.json({status:'error',
+        message:'La autorización de repetición no está vigente o no corresponde a la categoría solicitada.'},{status:409})
+    if(repeticion && (!repeticionId || categorias.length!==1 ||
+        categorias[0]!==repeticion.categoria))
+      return NextResponse.json({status:'error',
+        message:'Seleccione la repetición autorizada y su categoría exacta.'},{status:409})
     const restriccionNuevaMatricula = await verificarCertificacionHistorial(supabase, historialParaReglas)
     const bloqueadas = categoriasBloqueadasPorPendientes(
       restriccionNuevaMatricula.pendientes,
@@ -5053,7 +5162,8 @@ export async function POST(
         await crearControlesRunt(
           supabase,
           matriculasCreadas,
-          body
+          repeticion ? {...body,_repeticion_control_anterior_id:repeticion.control_id,
+            _repeticion_matricula_anterior_id:repeticionId} : body
         )
     } catch (
       errorRunt
