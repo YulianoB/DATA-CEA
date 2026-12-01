@@ -850,7 +850,7 @@ const esRepeticionAutorizada=c=>String(c?.observaciones||'').includes(MARCA_REPE
 const esNoCursada=control=>String(control?.observaciones||'').includes(MARCA_NO_CURSADA)
 async function controlesExcepcionHistorica(supabase,historial) {
   const ids=(historial||[]).map(r=>Number(r.id)).filter(Number.isSafeInteger)
-  if(!ids.length)return {excluidas:new Set(),controles:new Map()}
+  if(!ids.length)return {excluidas:new Set(),controles:new Map(),repetibles:new Map()}
   const {data,error}=await supabase.from('control_runt')
     .select('id,matricula_id,numero_proceso,estado_registro,fecha_registro,estado_certificacion,fecha_certificacion,observaciones,created_at')
     .in('matricula_id',ids).order('numero_proceso',{ascending:false})
