@@ -1480,19 +1480,19 @@ function construirVistaVehiculo({
     // Catálogo completo del vehículo como guía técnica, con frecuencia
     // independiente basada en la última ejecución registrada.
     actividades_configuradas: configs.map((cfg) => {
-      const ultima = (contexto.actividadesEjecutadas || [])
-        .filter((ej) => Number(ej.vehiculo_mantenimiento_config_id) === Number(cfg.id) && numero(ej.km_ejecucion) !== null)
-         .sort((a, b) => {
-          // Un registro ingresado después puede corresponder a una ejecución anterior.
-          // La fecha real y el odómetro prevalecen; ID solo desempata.
-          const fechaA = fechaISO(a.fecha_ejecucion) || ''
-          const fechaB = fechaISO(b.fecha_ejecucion) || ''
-          if (fechaA !== fechaB) return fechaB.localeCompare(fechaA)
-          const kmA = numero(a.km_ejecucion)
-          const kmB = numero(b.km_ejecucion)
-          if (kmA !== kmB) return Number(kmB ?? -1) - Number(kmA ?? -1)
-          return Number(b.id) - Number(a.id)
-        })[0]
+      const ejecuciones = (contexto.actividadesEjecutadas || [])
+        .filter(ej => Number(ej.vehiculo_mantenimiento_config_id) === Number(cfg.id) &&
+          numero(ej.km_ejecucion) !== null && fechaISO(ej.fecha_ejecucion))
+        .sort((a, b) =>
+          fechaISO(a.fecha_ejecucion).localeCompare(fechaISO(b.fecha_ejecucion)) ||
+          Number(a.km_ejecucion) - Number(b.km_ejecucion) ||
+          Number(a.id) - Number(b.id))
+      const ultima = ejecuciones[ejecuciones.length - 1] || null
+      // No proyectar un nuevo objetivo con odómetros contradictorios.
+      // La referencia permanece en el historial para revisión, sin alterarla.
+      const inconsistenciaCronologica = ejecuciones.some((ej, i) =>
+        i > 0 && fechaISO(ej.fecha_ejecucion) > fechaISO(ejecuciones[i - 1].fecha_ejecucion) &&
+        Number(ej.km_ejecucion) < Number(ejecuciones[i - 1].km_ejecucion))
       const frecuencia = numero(cfg.frecuencia_km)
       const pendiente = (contexto.actividadesPendientes || [])
         .find(item => Number(item.vehiculo_mantenimiento_config_id) === Number(cfg.id))
@@ -1503,7 +1503,8 @@ function construirVistaVehiculo({
         pendiente_mantenimiento_id: pendiente?.mantenimiento_id || null,
         ultima_ejecucion_km: ultima ? numero(ultima.km_ejecucion) : null,
         ultima_ejecucion_fecha: ultima ? fechaISO(ultima.fecha_ejecucion) : null,
-        siguiente_km: ultima && frecuencia ? numero(ultima.km_ejecucion) + frecuencia : null,
+        inconsistencia_cronologica: inconsistenciaCronologica,
+        siguiente_km: !inconsistenciaCronologica && ultima && frecuencia ? numero(ultima.km_ejecucion) + frecuencia : null,
       }
     }),
 
