@@ -1158,6 +1158,21 @@ export async function POST(request) {
       let programacionPreventiva = null
       let actividadesRequeridas = []
       let catalogoPorId = new Map()
+      const resultadoCompatible = cfg => {
+        const resultado = resultadosPorConfig.get(Number(cfg.id))
+        const accion = normalizarClave(catalogoPorId.get(Number(cfg.actividad_id))?.accion)
+        if (!resultado) return false
+        if (/(REEMPLAZAR|CAMBIAR|SUSTITUIR)/.test(accion)) {
+          if (/(EVALUAR|INSPECCIONAR|CONDICION)/.test(accion))
+            return ['INSPECCIONADO', 'AJUSTADO', 'REEMPLAZADO'].includes(resultado)
+          return resultado === 'REEMPLAZADO'
+        }
+        if (/(INSPECCIONAR|VERIFICAR|EVALUAR|REVISAR|COMPROBAR)/.test(accion) && !/REALIZAR/.test(accion))
+          return resultado === 'INSPECCIONADO'
+        if (/EVALUAR/.test(accion) && /REALIZAR/.test(accion))
+          return ['REALIZADO', 'INSPECCIONADO'].includes(resultado)
+        return resultado === 'REALIZADO'
+      }
       let actividadesSeleccionadas = []
       let normalizacionP1 = false
       let servicioAdicionalPunto = false
@@ -1189,6 +1204,9 @@ export async function POST(request) {
             [...resultadosPorConfig.keys()].some(id => !ids.includes(id)))
           return NextResponse.json({ status: 'failed', message: 'Actividad no configurada para el vehículo.' }, { status: 409 })
         // El cambio de aceite motor conserva el ciclo P1/P2 y sus reglas históricas.
+        if (actividadesSeleccionadas.some(cfg => !resultadoCompatible(cfg))) {
+          return NextResponse.json({ status: 'failed', message: 'El resultado indicado no corresponde a la acción configurada para la actividad.' }, { status: 400 })
+        }
         if (actividadesSeleccionadas.some(cfg => {
           const nombre = normalizarClave(catalogoPorId.get(Number(cfg.actividad_id))?.nombre)
           return nombre === 'ACEITE DE MOTOR Y FILTRO DE ACEITE' || nombre === 'ACEITE DE MOTOR' || nombre.includes('CAMBIO DE ACEITE')
@@ -1424,6 +1442,9 @@ export async function POST(request) {
         if (resultadosPorConfig.size !== idsSeleccionados.length ||
             [...resultadosPorConfig.keys()].some(id => !idsSeleccionados.includes(id)))
           return NextResponse.json({ status: 'failed', message: 'Indique el resultado de cada actividad seleccionada.' }, { status: 400 })
+        if (actividadesSeleccionadas.some(cfg => !resultadoCompatible(cfg))) {
+          return NextResponse.json({ status: 'failed', message: 'El resultado indicado no corresponde a la acción configurada para la actividad.' }, { status: 400 })
+        }
         if (actividadesSeleccionadas.length !== idsSeleccionados.length) {
           return NextResponse.json({ status: 'failed', message: 'Hay actividades que no pertenecen a la configuración activa del vehículo.' }, { status: 409 })
         }
