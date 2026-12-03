@@ -1188,6 +1188,13 @@ export async function POST(request) {
         if (actividadesSeleccionadas.length !== ids.length ||
             [...resultadosPorConfig.keys()].some(id => !ids.includes(id)))
           return NextResponse.json({ status: 'failed', message: 'Actividad no configurada para el vehículo.' }, { status: 409 })
+        // El cambio de aceite motor conserva el ciclo P1/P2 y sus reglas históricas.
+        if (actividadesSeleccionadas.some(cfg => {
+          const nombre = normalizarClave(catalogoPorId.get(Number(cfg.actividad_id))?.nombre)
+          return nombre === 'ACEITE DE MOTOR Y FILTRO DE ACEITE' || nombre === 'ACEITE DE MOTOR' || nombre.includes('CAMBIO DE ACEITE')
+        })) {
+          return NextResponse.json({ status: 'failed', message: 'El cambio de aceite de motor debe registrarse en el punto P correspondiente.' }, { status: 409 })
+        }
       } else if (tipoMantenimiento === 'PREVENTIVO') {
         const vehiculoId = Number(body.vehiculo_id)
         const ciclo = Number(body.ciclo)
