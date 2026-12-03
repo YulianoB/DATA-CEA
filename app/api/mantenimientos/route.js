@@ -143,6 +143,29 @@ export async function GET(request) {
     // PROGRAMACIÓN PREVENTIVA PENDIENTE POR PLACA
     // =====================================================
 
+    if (recurso === 'actividades_vehiculo') {
+      const placa = normalizarTexto(searchParams.get('placa'))
+      const { data: vehiculo, error: errorVehiculo } = await supabase.from('vehiculos')
+        .select('id,estado').eq('placa', placa).maybeSingle()
+      if (errorVehiculo || !vehiculo || !esVehiculoActivo(vehiculo.estado)) {
+        return NextResponse.json({ status: 'failed', message: errorVehiculo?.message || 'Vehículo no activo.' }, { status: 400 })
+      }
+      const [rc, ra] = await Promise.all([
+        supabase.from('vehiculo_mantenimiento_config').select('id,actividad_id,frecuencia_km,frecuencia_meses,activo').eq('vehiculo_id', vehiculo.id),
+        supabase.from('mantenimiento_actividades_catalogo').select('id,nombre,accion,activo').eq('activo', true),
+      ])
+      if (rc.error || ra.error) return NextResponse.json({ status: 'failed', message: rc.error?.message || ra.error?.message }, { status: 500 })
+      const catalogo = new Map((ra.data || []).map(a => [Number(a.id), a]))
+      return NextResponse.json({ status: 'success', vehiculo_id: vehiculo.id,
+        actividades: (rc.data || []).filter(c => c.activo !== false && catalogo.has(Number(c.actividad_id))).map(c => ({
+          configuracion_id: c.id, actividad_id: c.actividad_id,
+          actividad: catalogo.get(Number(c.actividad_id)).nombre,
+          accion: catalogo.get(Number(c.actividad_id)).accion || '',
+          frecuencia_km: c.frecuencia_km, frecuencia_meses: c.frecuencia_meses,
+        })),
+      })
+    }
+
     if (recurso === 'programacion_pendiente') {
       const placa = normalizarTexto(
         searchParams.get('placa')
@@ -1117,6 +1140,21 @@ export async function POST(request) {
       // VALIDAR PUNTO PREVENTIVO DEL NUEVO PLAN
       // ===================================================
 
+      const modoIndependiente = tipoMantenimiento === 'PREVENTIVO' && body.modalidad_preventiva === 'INDEPENDIENTE'
+      const resultadosEntrada = Array.isArray(body.resultados_actividades) ? body.resultados_actividades : []
+      const resultadosPorConfig = new Map()
+      for (const fila of resultadosEntrada) {
+        const id = Number(fila?.configuracion_id)
+        const resultado = normalizarClave(fila?.resultado)
+        if (!Number.isSafeInteger(id) || id <= 0 ||
+          !['REALIZADO', 'INSPECCIONADO', 'AJUSTADO', 'REEMPLAZADO'].includes(resultado) ||
+          resultadosPorConfig.has(id)) return NextResponse.json({ status: 'failed', message: 'Resultado de actividad inválido o duplicado.' }, { status: 400 })
+        resultadosPorConfig.set(id, resultado)
+      }
+      const noRealizadas = Array.isArray(body.actividades_no_realizadas) ? body.actividades_no_realizadas : []
+      if (noRealizadas.some(x => !Number.isSafeInteger(Number(x?.configuracion_id)) ||
+          typeof x?.motivo !== 'string' || !x.motivo.trim() || x.motivo.trim().length > 500))
+        return NextResponse.json({ status: 'failed', message: 'Una actividad no realizada requiere motivo válido.' }, { status: 400 })
       let programacionPreventiva = null
       let actividadesRequeridas = []
       let catalogoPorId = new Map()
@@ -1128,7 +1166,29 @@ export async function POST(request) {
       let actividadesPendientes = []
       let programacionPorMaterializar = null
 
-      if (tipoMantenimiento === 'PREVENTIVO') {
+      if (modoIndependiente) {
+        const vehiculoId = Number(body.vehiculo_id)
+        const ids = Array.isArray(body.actividades_config_ids) ? [...new Set(body.actividades_config_ids.map(Number))] : []
+        if (!Number.isSafeInteger(vehiculoId) || vehiculoId <= 0 || !ids.length ||
+            ids.some(id => !Number.isSafeInteger(id) || id <= 0) ||
+            resultadosPorConfig.size !== ids.length || noRealizadas.length)
+          return NextResponse.json({ status: 'failed', message: 'Seleccione actividades configuradas e indique el resultado de cada una.' }, { status: 400 })
+        const { data: vehiculo, error: ev } = await supabase.from('vehiculos')
+          .select('id,estado').eq('id', vehiculoId).eq('placa', placa).maybeSingle()
+        if (ev || !vehiculo || !esVehiculoActivo(vehiculo.estado))
+          return NextResponse.json({ status: 'failed', message: ev?.message || 'Vehículo no válido.' }, { status: 400 })
+        const [rc, ra] = await Promise.all([
+          supabase.from('vehiculo_mantenimiento_config').select('id,actividad_id,activo').eq('vehiculo_id', vehiculoId),
+          supabase.from('mantenimiento_actividades_catalogo').select('id,nombre,accion,activo').eq('activo', true),
+        ])
+        if (rc.error || ra.error) return NextResponse.json({ status: 'failed', message: rc.error?.message || ra.error?.message }, { status: 500 })
+        catalogoPorId = new Map((ra.data || []).map(a => [Number(a.id), a]))
+        actividadesSeleccionadas = (rc.data || []).filter(c => c.activo !== false &&
+          catalogoPorId.has(Number(c.actividad_id)) && ids.includes(Number(c.id)))
+        if (actividadesSeleccionadas.length !== ids.length ||
+            [...resultadosPorConfig.keys()].some(id => !ids.includes(id)))
+          return NextResponse.json({ status: 'failed', message: 'Actividad no configurada para el vehículo.' }, { status: 409 })
+      } else if (tipoMantenimiento === 'PREVENTIVO') {
         const vehiculoId = Number(body.vehiculo_id)
         const ciclo = Number(body.ciclo)
         const kmObjetivo = Number(body.km_objetivo)
@@ -1347,6 +1407,15 @@ export async function POST(request) {
             motivo: item.motivo.trim(),
           })
         }
+        const idsNoRealizadas = noRealizadas.map(x => Number(x.configuracion_id))
+        if (new Set(idsNoRealizadas).size !== idsNoRealizadas.length ||
+            idsNoRealizadas.some(id => !actividadesRequeridas.some(c => Number(c.id) === id) ||
+              idsSeleccionados.includes(id) ||
+              actividadesPendientes.some(p => Number(p.vehiculo_mantenimiento_config_id) === id)))
+          return NextResponse.json({ status: 'failed', message: 'La actividad no realizada debe pertenecer al punto y no puede estar ejecutada o pendiente.' }, { status: 400 })
+        if (resultadosPorConfig.size !== idsSeleccionados.length ||
+            [...resultadosPorConfig.keys()].some(id => !idsSeleccionados.includes(id)))
+          return NextResponse.json({ status: 'failed', message: 'Indique el resultado de cada actividad seleccionada.' }, { status: 400 })
         if (actividadesSeleccionadas.length !== idsSeleccionados.length) {
           return NextResponse.json({ status: 'failed', message: 'Hay actividades que no pertenecen a la configuración activa del vehículo.' }, { status: 409 })
         }
@@ -1624,6 +1693,7 @@ export async function POST(request) {
       }
 
       const payload = {
+        origen_registro: modoIndependiente ? 'PREVENTIVO_INDEPENDIENTE' : 'REGISTRO_MANUAL',
         timestamp_registro: new Date().toISOString(),
 
         fecha_registro: fechaEjecucion,
@@ -1648,7 +1718,7 @@ export async function POST(request) {
         plan_mantenimiento_id: null,
 
         programacion_mantenimiento_id:
-          tipoMantenimiento === 'PREVENTIVO'
+          tipoMantenimiento === 'PREVENTIVO' && !modoIndependiente
             ? programacionPreventiva?.id || null
             : null,
 
@@ -1763,13 +1833,22 @@ export async function POST(request) {
         )
       }
 
-      if (tipoMantenimiento === 'PREVENTIVO' && programacionPreventiva) {
-        const filasActividades = actividadesSeleccionadas.map((cfg) => ({
+      if (tipoMantenimiento === 'PREVENTIVO' && (programacionPreventiva || modoIndependiente)) {
+        const acredita = (cfg) => {
+          const resultado = resultadosPorConfig.get(Number(cfg.id)) || 'REALIZADO'
+          const accion = normalizarClave(catalogoPorId.get(Number(cfg.actividad_id))?.accion)
+          if (resultado === 'REEMPLAZADO' || resultado === 'REALIZADO') return true
+          if (resultado === 'INSPECCIONADO') return /^(INSPECCIONAR|VERIFICAR|EVALUAR|REVISAR|COMPROBAR)/.test(accion) &&
+            !/(REEMPLAZAR|CAMBIAR|SUSTITUIR)/.test(accion)
+          return false
+        }
+        const filasActividades = actividadesSeleccionadas.filter(acredita).map((cfg) => ({
           mantenimiento_id: data.id,
           vehiculo_mantenimiento_config_id: cfg.id,
           actividad_id: cfg.actividad_id,
           fecha_ejecucion: payload.fecha_registro,
           km_ejecucion: kilometraje,
+          observaciones: 'RESULTADO: ' + (resultadosPorConfig.get(Number(cfg.id)) || 'REALIZADO'),
         }))
 
         if (filasActividades.length) {
@@ -1788,6 +1867,21 @@ export async function POST(request) {
               { status: 500 }
             )
           }
+        }
+
+        const parciales = actividadesSeleccionadas.filter(cfg => !acredita(cfg))
+        if (parciales.length) {
+          const { error: ep } = await supabase.from('mantenimiento_actividades_seguimiento')
+            .insert(parciales.map(cfg => ({
+              mantenimiento_id: data.id, actividad_id: cfg.actividad_id,
+              vehiculo_mantenimiento_config_id: cfg.id,
+              actividad_nombre: catalogoPorId.get(Number(cfg.actividad_id))?.nombre || 'Actividad',
+              origen: modoIndependiente ? 'ADICIONAL' : 'PLAN',
+              estado: 'EJECUTADA',
+              observaciones: 'RESULTADO: ' + resultadosPorConfig.get(Number(cfg.id)) + '. Sin acreditación de frecuencia.',
+              fecha_ejecucion: payload.fecha_registro, km_ejecucion: kilometraje, registrado_por: payload.responsable,
+            })))
+          if (ep) return NextResponse.json({ status: 'failed', message: 'Mantenimiento guardado; actividad parcial sin seguimiento: ' + ep.message + '. No reenvíe.', mantenimiento: data }, { status: 500 })
         }
 
         // Resolver las actividades pendientes de intervenciones anteriores
@@ -1874,6 +1968,18 @@ export async function POST(request) {
           }
         }
 
+        if (noRealizadas.length) {
+          const { error: en } = await supabase.from('mantenimiento_actividades_seguimiento')
+            .insert(noRealizadas.map(x => {
+              const cfg = actividadesRequeridas.find(c => Number(c.id) === Number(x.configuracion_id))
+              return {
+                mantenimiento_id: data.id, vehiculo_mantenimiento_config_id: cfg.id, actividad_id: cfg.actividad_id,
+                actividad_nombre: catalogoPorId.get(Number(cfg.actividad_id))?.nombre || 'Actividad',
+                origen: 'PLAN', estado: 'NO_REALIZADA', motivo: x.motivo.trim(), registrado_por: payload.responsable,
+              }
+            }))
+          if (en) return NextResponse.json({ status: 'failed', message: 'Mantenimiento guardado; no realizadas sin seguimiento: ' + en.message + '. No reenvíe.', mantenimiento: data }, { status: 500 })
+        }
         if (actividadesPendientes.length) {
           const { error: pendientesError } = await supabase
             .from('mantenimiento_actividades_seguimiento')
@@ -1923,6 +2029,9 @@ export async function POST(request) {
           }
         }
 
+        if (modoIndependiente) {
+          return NextResponse.json({ status: 'success', message: 'Preventivo independiente registrado sin modificar P1.', mantenimiento: data }, { status: 201 })
+        }
         const { data: mantenimientosPunto, error: mpError } = await supabase
           .from('mantenimientos')
           .select('id')
