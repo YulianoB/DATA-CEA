@@ -146,6 +146,11 @@ export default function MantenimientosPage() {
 
   // Tipo mantenimiento
   const [tipoMant, setTipoMant] = useState('')
+  const [modalidadPreventiva, setModalidadPreventiva] = useState('PUNTO')
+  const [busquedaActividad, setBusquedaActividad] = useState('')
+  const [actividadesVehiculo, setActividadesVehiculo] = useState([])
+  const [resultadosActividades, setResultadosActividades] = useState({})
+  const [actividadesNoRealizadas, setActividadesNoRealizadas] = useState({})
   const [actividad, setActividad] = useState('')
   const [actividadesPlan, setActividadesPlan] = useState([])
   const [nivelSeleccionadoId, setNivelSeleccionadoId] = useState('')
@@ -562,6 +567,29 @@ export default function MantenimientosPage() {
     return () => { cancelado = true }
   }, [placa, vehiculos, nitActual, tipoMant])
 
+  // Cargar catálogo configurado del vehículo independientemente de que P1 esté disponible.
+  useEffect(() => {
+    if (!nitActual || !placa) { setActividadesVehiculo([]); return }
+    let cancelado = false
+    setActividadesVehiculo([])
+    const cargar = async () => {
+      try {
+        const res = await fetch(`/api/mantenimientos?nit=${encodeURIComponent(nitActual)}&recurso=actividades_vehiculo&placa=${encodeURIComponent(placa)}`, { cache: 'no-store' })
+        const json = await res.json()
+        if (cancelado) return
+        if (!res.ok || json?.status !== 'success') {
+          avisar(json?.message || 'No se pudo consultar el catálogo del vehículo.')
+          return
+        }
+        setActividadesVehiculo(Array.isArray(json.actividades) ? json.actividades : [])
+      } catch (error) {
+        if (!cancelado) avisar('No se pudieron consultar las actividades configuradas del vehículo.')
+      }
+    }
+    cargar()
+    return () => { cancelado = true }
+  }, [nitActual, placa])
+
   // ============================================================
   // Cambio de proveedor: técnicos + actividades habilitadas
   // ============================================================
@@ -672,6 +700,21 @@ export default function MantenimientosPage() {
     ]
   }, [programacionParaRegistro, actividadesConfiguradas])
 
+  const normalizarBusqueda = valor => String(valor || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  const actividadesFiltradas = actividadesVehiculo.filter(act =>
+    normalizarBusqueda(act.actividad + ' ' + (act.accion || '')).includes(normalizarBusqueda(busquedaActividad.trim()))
+  )
+  const preventivoIndependiente = tipoMant === 'PREVENTIVO' && modalidadPreventiva === 'INDEPENDIENTE'
+  const opcionesResultado = (act) => {
+    const accion = normalizarBusqueda(act?.accion)
+    if (/reemplazar|cambiar|sustituir/.test(accion) && /evaluar|inspeccionar|segun condicion/.test(accion))
+      return ['INSPECCIONADO', 'AJUSTADO', 'REEMPLAZADO']
+    if (/reemplazar|cambiar|sustituir/.test(accion)) return ['REEMPLAZADO']
+    if (/inspeccionar|verificar|evaluar|revisar|comprobar/.test(accion) && !/realizar/.test(accion))
+      return ['INSPECCIONADO']
+    return ['REALIZADO', ...(accion.includes('evaluar') ? ['INSPECCIONADO'] : [])]
+  }
+  const resultadoPara = (act) => resultadosActividades[Number(act.configuracion_id)] || opcionesResultado(act)[0]
   const actividadesDelPunto = actividadesPreventivasDisponibles.filter((act) => act.sugerida)
   const actividadesOtrasFrecuencias = actividadesPreventivasDisponibles.filter((act) => !act.sugerida)
   const idsOtrasFrecuencias = new Set(actividadesOtrasFrecuencias.map((act) => Number(act.configuracion_id)))
@@ -836,6 +879,10 @@ export default function MantenimientosPage() {
     ).toUpperCase()
 
     setTipoMant(valor)
+    setModalidadPreventiva('PUNTO')
+    setBusquedaActividad('')
+    setResultadosActividades({})
+    setActividadesNoRealizadas({})
     setUsarUltimoPunto(false)
     setActividadesPendientes({})
     setNivelSeleccionadoId('')
@@ -894,7 +941,9 @@ export default function MantenimientosPage() {
     fechaEjecucionValida && nitActual && placa && tipoMant &&
     kilometraje !== '' && Number.isFinite(Number(kilometraje)) &&
     Number(kilometraje) >= 0 && (kmValidado || forzarKm) &&
-    (tipoMant !== 'PREVENTIVO' || planPreventivoDisponible)
+    (tipoMant !== 'PREVENTIVO' || preventivoIndependiente
+      ? (tipoMant !== 'PREVENTIVO' || (preventivoIndependiente && actividadesVehiculo.length > 0))
+      : planPreventivoDisponible)
   )
 
   const puedeGuardar = useMemo(() => {
@@ -917,15 +966,19 @@ export default function MantenimientosPage() {
     if (!factura.trim() || !observaciones.trim()) return false
     if (valorRepuestosStr === '' || valorManoObraStr === '') return false
     if (tipoMant === 'PREVENTIVO' && Object.values(actividadesPendientes).some(m => !m.trim())) return false
+    if (tipoMant === 'PREVENTIVO' && Object.values(actividadesNoRealizadas).some(m => !m.trim())) return false
 
     if (
       tipoMant === 'PREVENTIVO' &&
       (
-        !planPreventivoDisponible ||
-        !programacionParaRegistro ||
-        !programacionParaRegistro?.dentro_tolerancia ||
-        (actividadesSeleccionadas.length === 0 && actividadesAdicionales.length === 0) ||
-        (!programacionParaRegistro?.servicio_adicional_punto && !aceiteSeleccionado)
+        (preventivoIndependiente
+          ? (actividadesSeleccionadas.length === 0 ||
+             actividadesSeleccionadas.some(id => !actividadesVehiculo.some(a => Number(a.configuracion_id) === Number(id))))
+          : (!planPreventivoDisponible ||
+             !programacionParaRegistro ||
+             !programacionParaRegistro?.dentro_tolerancia ||
+             (actividadesSeleccionadas.length === 0 && actividadesAdicionales.length === 0) ||
+             (!programacionParaRegistro?.servicio_adicional_punto && !aceiteSeleccionado)))
       )
     ) {
       return false
@@ -967,6 +1020,9 @@ export default function MantenimientosPage() {
     actividadesPendientes,
     aceiteSeleccionado,
     planPreventivoDisponible,
+    preventivoIndependiente,
+    actividadesVehiculo,
+    actividadesNoRealizadas,
   ])
 
   // ============================================================
@@ -991,13 +1047,13 @@ export default function MantenimientosPage() {
       seccion = 1
     }
     if (tipoMant === 'PREVENTIVO') {
-      if (!planPreventivoDisponible) faltantes.push('El vehículo requiere un plan de mantenimiento FINALIZADO y un punto preventivo disponible antes de registrar servicios preventivos.')
-      else if (!programacionParaRegistro.dentro_tolerancia) faltantes.push('El punto preventivo aún no está habilitado por kilometraje.')
-      if (actividadesSeleccionadas.length === 0 && actividadesAdicionales.length === 0) {
+      if (!preventivoIndependiente && !planPreventivoDisponible) faltantes.push('El vehículo requiere un plan FINALIZADO y un punto disponible para acreditar el servicio programado.')
+      else if (!preventivoIndependiente && !programacionParaRegistro?.dentro_tolerancia) faltantes.push('El punto preventivo aún no está habilitado por kilometraje.')
+      if (actividadesSeleccionadas.length === 0 && (preventivoIndependiente || actividadesAdicionales.length === 0)) {
         faltantes.push('Seleccione una actividad del plan o agregue al menos una actividad realmente realizada.')
         if (!seccion) seccion = 2
       }
-      if (programacionParaRegistro && !programacionParaRegistro.servicio_adicional_punto && !aceiteSeleccionado) {
+      if (!preventivoIndependiente && programacionParaRegistro && !programacionParaRegistro.servicio_adicional_punto && !aceiteSeleccionado) {
         faltantes.push('Para acreditar un nuevo punto P debe marcar el cambio de aceite. Otras intervenciones se asocian al punto de aceite ya ejecutado.')
         if (!seccion) seccion = 2
       }
@@ -1008,6 +1064,10 @@ export default function MantenimientosPage() {
     }
     if (!repuestos.trim()) {
       faltantes.push('Indique los repuestos utilizados o escriba NO APLICA.')
+      if (!seccion) seccion = 2
+    }
+    if (tipoMant === 'PREVENTIVO' && Object.values(actividadesNoRealizadas).some(x => !x.trim())) {
+      faltantes.push('Justifique todas las actividades marcadas como no realizadas.')
       if (!seccion) seccion = 2
     }
     if (tipoMant === 'PREVENTIVO' && Object.values(actividadesPendientes).some(x => !x.trim())) {
@@ -1042,10 +1102,11 @@ export default function MantenimientosPage() {
 
         tipo_mantenimiento:
           tipoMant,
+        modalidad_preventiva: tipoMant === 'PREVENTIVO' ? modalidadPreventiva : null,
 
         actividad_realizada:
           tipoMant === 'PREVENTIVO'
-            ? `MANTENIMIENTO PREVENTIVO P${programacionParaRegistro?.ciclo || 1}`
+            ? (preventivoIndependiente ? 'MANTENIMIENTO PREVENTIVO INDEPENDIENTE' : `MANTENIMIENTO PREVENTIVO P${programacionParaRegistro?.ciclo || 1}`)
             : actividad.trim(),
 
         actividad_catalogo_id:
@@ -1055,16 +1116,16 @@ export default function MantenimientosPage() {
 
         vehiculo_id:
           tipoMant === 'PREVENTIVO'
-            ? Number(programacionParaRegistro?.vehiculo_id)
+            ? (preventivoIndependiente ? Number(vehiculos.find(v => v.placa === placa)?.id) : Number(programacionParaRegistro?.vehiculo_id))
             : null,
 
         ciclo:
-          tipoMant === 'PREVENTIVO'
+          tipoMant === 'PREVENTIVO' && !preventivoIndependiente
             ? Number(programacionParaRegistro?.ciclo)
             : null,
 
         km_objetivo:
-          tipoMant === 'PREVENTIVO'
+          tipoMant === 'PREVENTIVO' && !preventivoIndependiente
             ? Number(programacionParaRegistro?.km_objetivo)
             : null,
 
@@ -1073,9 +1134,21 @@ export default function MantenimientosPage() {
             ? actividadesSeleccionadas.map(Number)
             : [],
         servicio_adicional_punto:
-          tipoMant === 'PREVENTIVO' && Boolean(programacionParaRegistro?.servicio_adicional_punto),
+          tipoMant === 'PREVENTIVO' && !preventivoIndependiente && Boolean(programacionParaRegistro?.servicio_adicional_punto),
         actividades_adicionales:
-          tipoMant === 'PREVENTIVO' ? actividadesAdicionales : [],
+          tipoMant === 'PREVENTIVO' && !preventivoIndependiente ? actividadesAdicionales : [],
+        resultados_actividades:
+          tipoMant === 'PREVENTIVO'
+            ? actividadesSeleccionadas.map(id => {
+                const act = (preventivoIndependiente ? actividadesVehiculo : actividadesPreventivasDisponibles)
+                  .find(a => Number(a.configuracion_id) === Number(id))
+                return { configuracion_id: Number(id), resultado: act ? resultadoPara(act) : 'REALIZADO' }
+              })
+            : [],
+        actividades_no_realizadas:
+          tipoMant === 'PREVENTIVO' && !preventivoIndependiente
+            ? Object.entries(actividadesNoRealizadas).map(([configuracion_id, motivo]) => ({ configuracion_id: Number(configuracion_id), motivo: motivo.trim() }))
+            : [],
         actividades_pendientes:
           tipoMant === 'PREVENTIVO'
             ? Object.entries(actividadesPendientes).map(([configuracion_id, motivo]) => ({ configuracion_id: Number(configuracion_id), motivo: motivo.trim() }))
@@ -1178,6 +1251,10 @@ export default function MantenimientosPage() {
       setFechaRegistroVisible(ahoraBogota().timestamp)
 
       setTipoMant('')
+      setModalidadPreventiva('PUNTO')
+      setBusquedaActividad('')
+      setResultadosActividades({})
+      setActividadesNoRealizadas({})
       setNivelSeleccionadoId('')
       setActividad('')
       setActividadCatalogoId('')
@@ -1597,7 +1674,24 @@ export default function MantenimientosPage() {
               <option value="CORRECTIVO">Correctivo</option>
             </select>
           </div>
-          {tipoMant === 'PREVENTIVO' && ultimoPuntoEjecutado && (
+          {tipoMant === 'PREVENTIVO' && (
+            <div className="mb-4 rounded-xl border border-blue-200 bg-blue-50 p-3">
+              <label className="mb-2 block text-sm font-bold text-blue-950">Modalidad del mantenimiento preventivo</label>
+              <select value={modalidadPreventiva} onChange={e => {
+                setModalidadPreventiva(e.target.value)
+                setActividadesSeleccionadas([])
+                setActividadesPendientes({})
+                setActividadesNoRealizadas({})
+                setResultadosActividades({})
+                setUsarUltimoPunto(false)
+              }} className="w-full rounded-lg border border-blue-300 bg-white p-2 text-sm">
+                <option value="PUNTO">Programado del plan (P1, P2...)</option>
+                <option value="INDEPENDIENTE">Actividad preventiva independiente del punto</option>
+              </select>
+              {preventivoIndependiente && <p className="mt-2 text-xs text-blue-900">El servicio se registra con su fecha y kilometraje reales, sin ejecutar ni avanzar P1.</p>}
+            </div>
+          )}
+          {tipoMant === 'PREVENTIVO' && !preventivoIndependiente && ultimoPuntoEjecutado && (
             <div className="mb-4 rounded-xl border border-blue-300 bg-blue-50 p-3">
               <label className="flex items-start gap-2 text-sm font-semibold text-blue-950">
                 <input type="checkbox" className="mt-1 h-5 w-5" checked={usarUltimoPunto}
@@ -1616,7 +1710,7 @@ export default function MantenimientosPage() {
               {!puedeAsociarUltimo && <p className="mt-1 text-xs text-amber-800">Ingrese un kilometraje dentro del rango para habilitar esta opción.</p>}
             </div>
           )}
-          {tipoMant === 'PREVENTIVO' && (
+          {tipoMant === 'PREVENTIVO' && !preventivoIndependiente && (
             <div className="mb-4">
               <div className="space-y-3">
                 {cargandoProgramacion ? (
@@ -1691,7 +1785,7 @@ export default function MantenimientosPage() {
           )}
           <div className="mb-5 grid grid-cols-2 items-stretch gap-3">
             <TarjetaSeccionMantenimiento numero={1} disabled={!tarjetasHabilitadas} titulo="Proveedor y técnico" descripcion="Datos del taller, proveedor y técnico que realizó el servicio." completada={Boolean(proveedorId && tecnicoId)} onClick={() => { if (tarjetasHabilitadas) setSeccionAbierta(1) }} />
-            <TarjetaSeccionMantenimiento numero={2} disabled={!tarjetasHabilitadas} titulo="Actividades y repuestos del servicio" descripcion="Actividades realizadas y repuestos utilizados (obligatorios)." completada={Boolean(repuestos.trim()) && (tipoMant === 'PREVENTIVO' ? actividadesSeleccionadas.length > 0 : Boolean(actividad.trim()))} onClick={() => { if (tarjetasHabilitadas) setSeccionAbierta(2) }} />
+            <TarjetaSeccionMantenimiento numero={2} disabled={!tarjetasHabilitadas} titulo="Actividades y repuestos del servicio" descripcion="Actividades realizadas y repuestos utilizados (obligatorios)." completada={Boolean(repuestos.trim()) && (tipoMant === 'PREVENTIVO' ? (actividadesSeleccionadas.length > 0 || Object.keys(actividadesNoRealizadas).length > 0) : Boolean(actividad.trim()))} onClick={() => { if (tarjetasHabilitadas) setSeccionAbierta(2) }} />
             <TarjetaSeccionMantenimiento numero={3} disabled={!tarjetasHabilitadas} titulo="Costos y datos complementarios" descripcion="Valor de repuestos, mano de obra, costo total y factura." completada={Boolean(valorRepuestosStr !== '' && valorManoObraStr !== '' && factura.trim())} onClick={() => { if (tarjetasHabilitadas) setSeccionAbierta(3) }} />
             <TarjetaSeccionMantenimiento numero={4} disabled={!tarjetasHabilitadas} titulo="Tiempo de parada y observaciones" descripcion="Duración aproximada de la parada y observaciones del servicio." completada={Boolean(tpValor && observaciones.trim())} onClick={() => { if (tarjetasHabilitadas) setSeccionAbierta(4) }} />
           </div>
