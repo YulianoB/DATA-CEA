@@ -701,9 +701,11 @@ export default function MantenimientosPage() {
   }, [programacionParaRegistro, actividadesConfiguradas])
 
   const normalizarBusqueda = valor => String(valor || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
-  const actividadesFiltradas = actividadesVehiculo.filter(act =>
-    normalizarBusqueda(act.actividad + ' ' + (act.accion || '')).includes(normalizarBusqueda(busquedaActividad.trim()))
-  )
+  const actividadesFiltradas = busquedaActividad.trim()
+    ? actividadesVehiculo.filter(act =>
+        normalizarBusqueda(act.actividad + ' ' + (act.accion || '')).includes(normalizarBusqueda(busquedaActividad.trim()))
+      )
+    : []
   const preventivoIndependiente = tipoMant === 'PREVENTIVO' && modalidadPreventiva === 'INDEPENDIENTE'
   const opcionesResultado = (act) => {
     const accion = normalizarBusqueda(act?.accion)
@@ -941,9 +943,8 @@ export default function MantenimientosPage() {
     fechaEjecucionValida && nitActual && placa && tipoMant &&
     kilometraje !== '' && Number.isFinite(Number(kilometraje)) &&
     Number(kilometraje) >= 0 && (kmValidado || forzarKm) &&
-    (tipoMant !== 'PREVENTIVO' || preventivoIndependiente
-      ? (tipoMant !== 'PREVENTIVO' || (preventivoIndependiente && actividadesVehiculo.length > 0))
-      : planPreventivoDisponible)
+    (tipoMant !== 'PREVENTIVO' ||
+      (preventivoIndependiente ? actividadesVehiculo.length > 0 : planPreventivoDisponible))
   )
 
   const puedeGuardar = useMemo(() => {
@@ -1926,7 +1927,7 @@ export default function MantenimientosPage() {
                       </button>
                     )
                   })}
-                  {!actividadesFiltradas.length && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">No hay coincidencias en las actividades configuradas para el vehículo. Consulte con Administración antes de registrar una descripción nueva.</p>}
+                  {!actividadesFiltradas.length && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{busquedaActividad.trim() ? 'No hay coincidencias entre las actividades configuradas. Consulte con Administración antes de crear una descripción nueva.' : 'Escriba una palabra clave para encontrar la actividad; por ejemplo, hidraulico.'}</p>}
                 </div>
                 {actividadesSeleccionadas.length > 0 && (
                   <div className="space-y-3 rounded-xl border border-blue-200 bg-blue-50 p-3">
