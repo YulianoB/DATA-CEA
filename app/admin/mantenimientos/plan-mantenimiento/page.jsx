@@ -123,7 +123,7 @@ function PuntoChip({ punto, tipo, onClick }) {
     >
       <div className="flex flex-wrap items-center justify-between gap-x-1 gap-y-0.5">
         <span className="text-[10px] font-extrabold">
-          {punto?.historico_reconstruido ? 'HISTÓRICO' : punto?.normalizacion_inicial ? 'P1 INICIAL' : `P${punto?.punto || punto?.ciclo || '—'}`}
+          {punto?.historico_reconstruido ? (punto?.preventivo_independiente ? 'INDEPENDIENTE' : 'HISTÓRICO') : punto?.normalizacion_inicial ? 'P1 INICIAL' : `P${punto?.punto || punto?.ciclo || '—'}`}
         </span>
         <span className="text-[8px] font-bold uppercase">
           {punto?.historico_reconstruido ? 'EJECUTADO' : punto?.normalizacion_inicial ? 'DISPONIBLE' : etiquetaEstado(tipo)}
@@ -150,7 +150,7 @@ function PuntoChip({ punto, tipo, onClick }) {
 
       {punto?.historico_reconstruido && (
         <div className="mt-0.5 text-[8px] font-extrabold uppercase tracking-wide text-slate-600">
-          Anterior al plan · {formatoFecha(punto?.fecha_ejecucion)}
+          {punto?.preventivo_independiente ? 'Preventivo independiente' : 'Anterior al plan'} · {formatoFecha(punto?.fecha_ejecucion)}
         </div>
       )}
 
@@ -853,10 +853,10 @@ function ModalPunto({
             <div className="flex min-w-[92px] items-center rounded-lg border border-slate-300 bg-white px-3 py-2">
               <div>
                 <div className="text-[9px] font-extrabold uppercase tracking-wide text-slate-500">
-                  {punto?.historico_reconstruido ? 'Antecedente' : 'Punto'}
+                  {punto?.historico_reconstruido ? (punto?.preventivo_independiente ? 'Servicio' : 'Antecedente') : 'Punto'}
                 </div>
                 <div className="text-sm font-extrabold text-slate-900">
-                  {punto?.historico_reconstruido ? 'HISTÓRICO' : `P${punto?.punto || punto?.ciclo}`}
+                  {punto?.historico_reconstruido ? (punto?.preventivo_independiente ? 'INDEPENDIENTE' : 'HISTÓRICO') : `P${punto?.punto || punto?.ciclo}`}
                 </div>
               </div>
             </div>
@@ -946,11 +946,13 @@ function ModalPunto({
           {punto?.historico_reconstruido && (
             <div className="mt-4 rounded-xl border border-slate-300 bg-slate-50 p-3">
               <div className="text-[10px] font-extrabold uppercase tracking-wide text-slate-600">
-                Histórico ejecutado · Mantenimiento anterior al plan
+                {punto?.preventivo_independiente ? 'Preventivo independiente ejecutado' : 'Histórico ejecutado · Mantenimiento anterior al plan'}
               </div>
 
               <div className="mt-2 rounded-lg border border-slate-200 bg-white p-2 text-[10px] text-slate-700">
-                Antecedente registrado antes de comenzar el nuevo plan DATA-CEA. No representa un punto P ni una obligación de este ciclo.
+                {punto?.preventivo_independiente
+                  ? 'Servicio individual registrado en DATA-CEA. Sus actividades acreditadas actualizan únicamente sus propias frecuencias; no avanza P1/P2.'
+                  : 'Antecedente registrado antes de comenzar el nuevo plan DATA-CEA. No representa un punto P ni una obligación de este ciclo.'}
                 {punto?.tipo_mantenimiento ? ` Tipo registrado: ${punto.tipo_mantenimiento}.` : ''}
               </div>
 
