@@ -1903,7 +1903,54 @@ export default function MantenimientosPage() {
 
         {seccionAbierta === 2 && (
           <ModalSeccionMantenimiento numero={2} titulo="Actividades y repuestos del servicio" onCerrar={() => setSeccionAbierta(null)}>
-            {tipoMant === 'PREVENTIVO' && (
+            {tipoMant === 'PREVENTIVO' && preventivoIndependiente && (
+              <div className="space-y-3">
+                <label className="block text-sm font-bold">Buscar actividad configurada para el vehículo *</label>
+                <input type="search" value={busquedaActividad} onChange={e => setBusquedaActividad(e.target.value)}
+                  placeholder="Ej. hidraulico, alineacion, frenos"
+                  className="min-h-11 w-full rounded-lg border border-slate-300 bg-white p-3 text-sm" />
+                <p className="text-xs text-slate-600">Busque por nombre o acción, sin importar tildes o mayúsculas. Solo se muestran actividades configuradas para este vehículo.</p>
+                <div className="max-h-56 space-y-2 overflow-auto">
+                  {actividadesFiltradas.map(act => {
+                    const id = Number(act.configuracion_id)
+                    const marcada = actividadesSeleccionadas.includes(id)
+                    return (
+                      <button type="button" key={id}
+                        onClick={() => {
+                          setActividadesSeleccionadas(actual => marcada ? actual.filter(x => x !== id) : [...actual, id])
+                          if (marcada) setResultadosActividades(prev => { const copia = { ...prev }; delete copia[id]; return copia })
+                        }}
+                        className={`w-full rounded-xl border p-3 text-left text-sm ${marcada ? 'border-emerald-400 bg-emerald-50' : 'border-slate-300 bg-white'}`}>
+                        <span className="font-bold">{marcada ? '✓ ' : '+ '}{act.actividad}</span>
+                        <span className="block text-xs text-slate-600">{act.accion || 'Servicio'} · {act.frecuencia_km ? `Cada ${Number(act.frecuencia_km).toLocaleString('es-CO')} km` : 'Según configuración'}</span>
+                      </button>
+                    )
+                  })}
+                  {!actividadesFiltradas.length && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">No hay coincidencias en las actividades configuradas para el vehículo. Consulte con Administración antes de registrar una descripción nueva.</p>}
+                </div>
+                {actividadesSeleccionadas.length > 0 && (
+                  <div className="space-y-3 rounded-xl border border-blue-200 bg-blue-50 p-3">
+                    <p className="text-sm font-bold text-blue-900">Actividades de este servicio</p>
+                    {actividadesSeleccionadas.map(id => {
+                      const act = actividadesVehiculo.find(a => Number(a.configuracion_id) === id)
+                      if (!act) return null
+                      return (
+                        <div key={id} className="rounded-lg border border-slate-200 bg-white p-3">
+                          <p className="text-sm font-semibold">{act.actividad}</p>
+                          <label className="mt-2 block text-xs font-semibold">Resultado de la intervención *</label>
+                          <select className="mt-1 w-full rounded-lg border border-slate-300 p-2 text-sm"
+                            value={resultadoPara(act)}
+                            onChange={e => setResultadosActividades(prev => ({ ...prev, [id]: e.target.value }))}>
+                            {opcionesResultado(act).map(x => <option key={x} value={x}>{x === 'REALIZADO' ? 'Realizado' : x === 'INSPECCIONADO' ? 'Inspeccionado' : x === 'AJUSTADO' ? 'Ajustado / nivel completado' : 'Reemplazado'}</option>)}
+                          </select>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+            {tipoMant === 'PREVENTIVO' && !preventivoIndependiente && (
               <div>
                 <div className="flex items-center justify-between gap-2 mb-2">
                   <label className="text-sm font-bold">Actividades ejecutadas · Guía del vehículo *</label>
@@ -1933,17 +1980,58 @@ export default function MantenimientosPage() {
                               disabled={!programacionParaRegistro?.dentro_tolerancia}
                               onChange={() => {
                                 setActividadesSeleccionadas((actual) => checked ? actual.filter((x) => x !== id) : [...actual, id])
-                                if (!checked) setActividadesPendientes(actual => {
-                                  const siguiente = { ...actual }; delete siguiente[id]; return siguiente
-                                })
+                                if (!checked) {
+                                  setActividadesPendientes(actual => {
+                                    const siguiente = { ...actual }; delete siguiente[id]; return siguiente
+                                  })
+                                  setActividadesNoRealizadas(actual => {
+                                    const siguiente = { ...actual }; delete siguiente[id]; return siguiente
+                                  })
+                                }
                               }}
                             />
                             <div className="min-w-0">
                               <p className="text-sm font-semibold text-slate-800">{act.actividad} {!act.sugerida && <span className="ml-1 text-[10px] font-bold text-blue-800">(OTRA FRECUENCIA)</span>}</p>
                               {act.accion && <p className="text-[11px] text-slate-600 mt-1">{act.accion}</p>}
                               <p className="text-[11px] text-slate-500 mt-1">Cada {Number(act.frecuencia_km || 0).toLocaleString('es-CO')} km {act.siguiente_km ? `· Próximo objetivo individual: ${Number(act.siguiente_km).toLocaleString('es-CO')} km` : '· Frecuencia guía, sin ejecución inicial acreditada'}</p>
+                              {checked && (
+                                <div className="mt-2">
+                                  <label className="text-xs font-semibold">Resultado *</label>
+                                  <select className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 text-xs"
+                                    value={resultadoPara(act)}
+                                    onChange={e => setResultadosActividades(prev => ({ ...prev, [id]: e.target.value }))}>
+                                    {opcionesResultado(act).map(x => <option key={x} value={x}>{x === 'REALIZADO' ? 'Realizado' : x === 'INSPECCIONADO' ? 'Inspeccionado' : x === 'AJUSTADO' ? 'Ajustado / nivel completado' : 'Reemplazado'}</option>)}
+                                  </select>
+                                </div>
+                              )}
                               {act.pendiente_abierta && <p className="mt-1 rounded-md bg-amber-100 px-2 py-1 text-[11px] font-semibold text-amber-950">Pendiente anterior: {act.pendiente_motivo || 'Requiere atención'}. Si la realiza ahora, márquela como ejecutada.</p>}
-                              {!checked && (
+                              {!checked && act.sugerida && (
+                                <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-2">
+                                  <label className="flex items-center gap-2 text-xs font-semibold">
+                                    <input type="checkbox"
+                                      checked={Object.prototype.hasOwnProperty.call(actividadesNoRealizadas, id)}
+                                      onChange={e => {
+                                        setActividadesNoRealizadas(actual => {
+                                          const siguiente = { ...actual }
+                                          if (e.target.checked) siguiente[id] = ''
+                                          else delete siguiente[id]
+                                          return siguiente
+                                        })
+                                        if (e.target.checked) setActividadesPendientes(actual => {
+                                          const siguiente = { ...actual }; delete siguiente[id]; return siguiente
+                                        })
+                                      }}/>
+                                    No realizado en este servicio
+                                  </label>
+                                  {Object.prototype.hasOwnProperty.call(actividadesNoRealizadas, id) && (
+                                    <textarea rows={2} maxLength={500} value={actividadesNoRealizadas[id]}
+                                      onChange={e => setActividadesNoRealizadas(actual => ({ ...actual, [id]: e.target.value }))}
+                                      placeholder="Justifique la decisión de no realizar esta actividad"
+                                      className="mt-2 w-full rounded-lg border border-slate-300 bg-white p-2 text-sm" />
+                                  )}
+                                </div>
+                              )}
+                              {!checked && !Object.prototype.hasOwnProperty.call(actividadesNoRealizadas, id) && (
                                 <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-2">
                                   <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
                                     <input type="checkbox" checked={Object.prototype.hasOwnProperty.call(actividadesPendientes, id)}
