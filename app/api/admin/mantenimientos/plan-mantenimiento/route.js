@@ -1023,11 +1023,15 @@ async function cargarContexto(
 
     // Última ejecución real de cada actividad: base para su frecuencia
     // individual, independiente del número de punto P1, P2...
-    supabase
-      .from('mantenimiento_actividades_ejecutadas')
-      .select('id,vehiculo_mantenimiento_config_id,actividad_id,fecha_ejecucion,km_ejecucion')
-      .order('id', { ascending: false })
-      .limit(1000),
+    // Paginar toda la evidencia acreditada: no truncar actividades
+    // por el límite predeterminado de Supabase.
+    consultarTodo((desde, hasta) =>
+      supabase
+        .from('mantenimiento_actividades_ejecutadas')
+        .select('id,vehiculo_mantenimiento_config_id,actividad_id,fecha_ejecucion,km_ejecucion')
+        .order('id', { ascending: true })
+        .range(desde, hasta)
+    ).then(data => ({ data, error: null })).catch(error => ({ data: null, error })),
 
     supabase
       .from('mantenimiento_actividades_seguimiento')
@@ -1151,7 +1155,8 @@ function construirHistorialReconstruido2026({
       mantenimiento_historico_id: fila.id,
       materializado: true,
       historico_reconstruido: true,
-      antecedente_anterior_al_plan: true,
+      antecedente_anterior_al_plan: clave(fila.origen_registro) !== 'PREVENTIVO_INDEPENDIENTE',
+      preventivo_independiente: clave(fila.origen_registro) === 'PREVENTIVO_INDEPENDIENTE',
       fuente_historica: 'MANTENIMIENTOS',
       vehiculo_id: vehiculo.id,
       placa: vehiculo.placa,
@@ -1476,7 +1481,17 @@ function construirVistaVehiculo({
     actividades_configuradas: configs.map((cfg) => {
       const ultima = (contexto.actividadesEjecutadas || [])
         .filter((ej) => Number(ej.vehiculo_mantenimiento_config_id) === Number(cfg.id) && numero(ej.km_ejecucion) !== null)
-        .sort((a, b) => Number(b.id) - Number(a.id))[0]
+         .sort((a, b) => {
+          // Un registro ingresado después puede corresponder a una ejecución anterior.
+          // La fecha real y el odómetro prevalecen; ID solo desempata.
+          const fechaA = fechaISO(a.fecha_ejecucion) || ''
+          const fechaB = fechaISO(b.fecha_ejecucion) || ''
+          if (fechaA !== fechaB) return fechaB.localeCompare(fechaA)
+          const kmA = numero(a.km_ejecucion)
+          const kmB = numero(b.km_ejecucion)
+          if (kmA !== kmB) return Number(kmB ?? -1) - Number(kmA ?? -1)
+          return Number(b.id) - Number(a.id)
+        })[0]
       const frecuencia = numero(cfg.frecuencia_km)
       const pendiente = (contexto.actividadesPendientes || [])
         .find(item => Number(item.vehiculo_mantenimiento_config_id) === Number(cfg.id))
