@@ -874,6 +874,7 @@ function buscarUltimoAceiteHistorico(mantenimientos, hoyISO, ultimoKm) {
   return (mantenimientos || [])
     .filter(fila =>
       !fila.programacion_mantenimiento_id &&
+      clave(fila.origen_registro) !== 'PREVENTIVO_INDEPENDIENTE' &&
       esCambioAceiteEnRepuestosHistoricos(fila)
     )
     .map(fila => ({
