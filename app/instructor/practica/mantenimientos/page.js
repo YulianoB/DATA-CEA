@@ -1467,6 +1467,38 @@ export default function MantenimientosPage() {
     setSeccionAbierta(null)
   }
 
+  // Secciones validadas antes de habilitar Continuar. Cero es un importe válido.
+  const faltantes1 = [...(!proveedorId ? ['Proveedor o taller'] : []), ...(!tecnicoId ? ['Técnico responsable'] : [])]
+  const faltantes2 = [
+    ...(tipoMant === 'CORRECTIVO' ? (!actividad.trim() ? ['Actividad realizada'] : []) : [
+      ...(actividadesSeleccionadas.length === 0 && (preventivoIndependiente || !actividadesAdicionales.length)
+        ? ['Actividad realizada'] : []),
+      ...(!preventivoIndependiente && !programacionParaRegistro?.servicio_adicional_punto && !aceiteSeleccionado
+        ? ['Cambio de aceite requerido para el punto P'] : []),
+      ...(Object.values(actividadesPendientes).some(x => !String(x).trim()) ? ['Motivos de actividades pendientes'] : []),
+      ...(Object.values(actividadesNoRealizadas).some(x => !String(x).trim()) ? ['Motivos de actividades no realizadas'] : []),
+    ]),
+    ...(!repuestos.trim() ? ['Repuestos utilizados (NO APLICA si no hay)'] : []),
+  ]
+  const importeValido = v => String(v).trim() !== '' && Number.isFinite(parseCOP(v)) && parseCOP(v) >= 0
+  const faltantes3 = [
+    ...(!importeValido(valorRepuestosStr) ? ['Valor repuestos (ingrese 0 si no aplica)'] : []),
+    ...(!importeValido(valorManoObraStr) ? ['Valor mano de obra (ingrese 0 si no aplica)'] : []),
+    ...(!factura.trim() ? ['Factura (NO APLICA si no existe)'] : []),
+  ]
+  const faltantes4 = [
+    ...(!tpValor || !OPCIONES_TIEMPO_PARADA.includes(Number(tpValor)) ? ['Tiempo de parada'] : []),
+    ...(!observaciones.trim() ? ['Observaciones (NINGUNA si no hay)'] : []),
+  ]
+  const avisoFaltantes = items => items.length ? (
+    <div role="status" aria-live="polite" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+      <p className="font-bold">Complete estos campos para continuar:</p>
+      <ul className="mt-1 list-disc pl-5">{items.map(item => <li key={item}>{item}</li>)}</ul>
+    </div>
+  ) : (
+    <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-800">Sección completa. Puede continuar.</p>
+  )
+
   const continuarSeccionProveedor = () => {
     setValidacionProveedor(true)
     if (!proveedorId || !tecnicoId) {
@@ -1790,14 +1822,15 @@ export default function MantenimientosPage() {
           )}
           <div className="mb-5 grid grid-cols-2 items-stretch gap-3">
             <TarjetaSeccionMantenimiento numero={1} disabled={!tarjetasHabilitadas} titulo="Proveedor y técnico" descripcion="Datos del taller, proveedor y técnico que realizó el servicio." completada={Boolean(proveedorId && tecnicoId)} onClick={() => { if (tarjetasHabilitadas) setSeccionAbierta(1) }} />
-            <TarjetaSeccionMantenimiento numero={2} disabled={!tarjetasHabilitadas} titulo="Actividades y repuestos del servicio" descripcion="Actividades realizadas y repuestos utilizados (obligatorios)." completada={Boolean(repuestos.trim()) && (tipoMant === 'PREVENTIVO' ? (actividadesSeleccionadas.length > 0 || Object.keys(actividadesNoRealizadas).length > 0) : Boolean(actividad.trim()))} onClick={() => { if (tarjetasHabilitadas) setSeccionAbierta(2) }} />
-            <TarjetaSeccionMantenimiento numero={3} disabled={!tarjetasHabilitadas} titulo="Costos y datos complementarios" descripcion="Valor de repuestos, mano de obra, costo total y factura." completada={Boolean(valorRepuestosStr !== '' && valorManoObraStr !== '' && factura.trim())} onClick={() => { if (tarjetasHabilitadas) setSeccionAbierta(3) }} />
-            <TarjetaSeccionMantenimiento numero={4} disabled={!tarjetasHabilitadas} titulo="Tiempo de parada y observaciones" descripcion="Duración aproximada de la parada y observaciones del servicio." completada={Boolean(tpValor && observaciones.trim())} onClick={() => { if (tarjetasHabilitadas) setSeccionAbierta(4) }} />
+            <TarjetaSeccionMantenimiento numero={2} disabled={!tarjetasHabilitadas} titulo="Actividades y repuestos del servicio" descripcion="Actividades realizadas y repuestos utilizados (obligatorios)." completada={faltantes2.length === 0} onClick={() => { if (tarjetasHabilitadas) setSeccionAbierta(2) }} />
+            <TarjetaSeccionMantenimiento numero={3} disabled={!tarjetasHabilitadas} titulo="Costos y datos complementarios" descripcion="Valor de repuestos, mano de obra, costo total y factura." completada={faltantes3.length === 0} onClick={() => { if (tarjetasHabilitadas) setSeccionAbierta(3) }} />
+            <TarjetaSeccionMantenimiento numero={4} disabled={!tarjetasHabilitadas} titulo="Tiempo de parada y observaciones" descripcion="Duración aproximada de la parada y observaciones del servicio." completada={faltantes4.length === 0} onClick={() => { if (tarjetasHabilitadas) setSeccionAbierta(4) }} />
           </div>
           <AccionesModuloPractica onGuardar={registrar} puedeGuardar={puedeGuardar && !guardando} guardando={guardando} textoGuardar="Registrar Mantenimiento" />
           <p className="mt-2 text-center text-[11px] text-slate-600">El botón se habilitará cuando estén diligenciados y validados todos los campos obligatorios. Si no utiliza factura, escriba NO APLICA; para valores sin costo, escriba 0.</p>
         {seccionAbierta === 1 && (
-          <ModalSeccionMantenimiento numero={1} titulo="Proveedor y técnico" onCerrar={continuarSeccionProveedor} onCancelar={cancelarSeccionProveedor} onContinuar={continuarSeccionProveedor}>
+          <ModalSeccionMantenimiento numero={1} titulo="Proveedor y técnico" onCerrar={continuarSeccionProveedor} onCancelar={cancelarSeccionProveedor} onContinuar={continuarSeccionProveedor} puedeContinuar={faltantes1.length === 0}>
+            {avisoFaltantes(faltantes1)}
             <div className="rounded-lg border border-slate-300 bg-slate-50 p-3 text-xs text-slate-700">
               Seleccione el proveedor o taller que realizó este servicio y su técnico. En correctivos puede registrar aquí un proveedor nuevo; no necesita asociarle actividades del plan de mantenimiento.
             </div>
@@ -1907,7 +1940,8 @@ export default function MantenimientosPage() {
         )}
 
         {seccionAbierta === 2 && (
-          <ModalSeccionMantenimiento numero={2} titulo="Actividades y repuestos del servicio" onCerrar={() => setSeccionAbierta(null)}>
+          <ModalSeccionMantenimiento numero={2} titulo="Actividades y repuestos del servicio" onCerrar={() => setSeccionAbierta(null)} puedeContinuar={faltantes2.length === 0}>
+            {avisoFaltantes(faltantes2)}
             {tipoMant === 'PREVENTIVO' && preventivoIndependiente && (
               <div className="space-y-3">
                 <label className="block text-sm font-bold">Buscar actividad configurada para el vehículo *</label>
@@ -2148,12 +2182,14 @@ export default function MantenimientosPage() {
         )}
 
         {seccionAbierta === 3 && (
-          <ModalSeccionMantenimiento numero={3} titulo="Costos y datos complementarios" onCerrar={() => setSeccionAbierta(null)}>
+          <ModalSeccionMantenimiento numero={3} titulo="Costos y datos complementarios" onCerrar={() => setSeccionAbierta(null)} puedeContinuar={faltantes3.length === 0}>
+            {avisoFaltantes(faltantes3)}
+            <p className="text-xs text-slate-600">Todos los valores son obligatorios. Si no hubo un costo, escriba <b>0</b>; no deje el campo vacío.</p>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
 
               <div>
                 <label className="block text-sm font-semibold mb-1">
-                  Valor repuestos
+                  Valor repuestos *
                 </label>
 
                 <input
@@ -2170,7 +2206,7 @@ export default function MantenimientosPage() {
 
               <div>
                 <label className="block text-sm font-semibold mb-1">
-                  Valor mano de obra
+                  Valor mano de obra *
                 </label>
 
                 <input
@@ -2196,7 +2232,7 @@ export default function MantenimientosPage() {
             </div>
             <div>
               <label className="block text-sm font-semibold mb-1">
-                Factura
+                Factura *
               </label>
 
               <input
@@ -2215,10 +2251,11 @@ export default function MantenimientosPage() {
         )}
 
         {seccionAbierta === 4 && (
-          <ModalSeccionMantenimiento numero={4} titulo="Tiempo de parada y observaciones" onCerrar={() => setSeccionAbierta(null)}>
+          <ModalSeccionMantenimiento numero={4} titulo="Tiempo de parada y observaciones" onCerrar={() => setSeccionAbierta(null)} puedeContinuar={faltantes4.length === 0}>
+            {avisoFaltantes(faltantes4)}
             <div>
               <label className="block text-sm font-semibold mb-1">
-                Tiempo de parada aproximado (horas)
+                Tiempo de parada aproximado (horas) *
               </label>
 
               <select
@@ -2240,7 +2277,7 @@ export default function MantenimientosPage() {
             </div>
             <div>
               <label className="block text-sm font-semibold mb-1">
-                Observaciones
+                Observaciones *
               </label>
 
               <textarea
