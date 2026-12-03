@@ -702,9 +702,13 @@ export default function MantenimientosPage() {
 
   const normalizarBusqueda = valor => String(valor || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
   const actividadesFiltradas = busquedaActividad.trim()
-    ? actividadesVehiculo.filter(act =>
-        normalizarBusqueda(act.actividad + ' ' + (act.accion || '')).includes(normalizarBusqueda(busquedaActividad.trim()))
-      )
+    ? actividadesVehiculo.filter(act => {
+        const nombre = normalizarBusqueda(act.actividad)
+        const aceiteMotor = nombre === 'aceite de motor y filtro de aceite' ||
+          nombre === 'aceite de motor' || nombre.includes('cambio de aceite')
+        return !aceiteMotor && normalizarBusqueda(act.actividad + ' ' + (act.accion || ''))
+          .includes(normalizarBusqueda(busquedaActividad.trim()))
+      })
     : []
   const preventivoIndependiente = tipoMant === 'PREVENTIVO' && modalidadPreventiva === 'INDEPENDIENTE'
   const opcionesResultado = (act) => {
