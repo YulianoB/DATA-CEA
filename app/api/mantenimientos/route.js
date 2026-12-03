@@ -1318,7 +1318,7 @@ export async function POST(request) {
         if (normalizacionP1) {
           const { data: anteriores, error: errorAnteriores } = await supabase
             .from('mantenimientos')
-            .select('id,fecha_registro,kilometraje,tipo_mantenimiento,repuestos_utilizados,programacion_mantenimiento_id')
+            .select('id,fecha_registro,kilometraje,tipo_mantenimiento,repuestos_utilizados,programacion_mantenimiento_id,origen_registro')
             .eq('placa', placa)
             .order('fecha_registro', { ascending: false })
             .order('id', { ascending: false })
@@ -1333,6 +1333,7 @@ export async function POST(request) {
 
           const esAceiteHistorico = (fila) => {
             if (normalizarClave(fila.tipo_mantenimiento) !== 'PREVENTIVO' ||
+                normalizarClave(fila.origen_registro) === 'PREVENTIVO_INDEPENDIENTE' ||
                 fila.programacion_mantenimiento_id) return false
             const repuestos = normalizarClave(fila.repuestos_utilizados)
             // Reconocer «Lubricantes Mobil 3000-5W30» y «Mobil 5W30».
