@@ -1887,8 +1887,9 @@ export async function POST(request) {
 
         // Resolver las actividades pendientes de intervenciones anteriores
         // sin borrar la causa ni la fecha original de su registro.
-        if (actividadesSeleccionadas.length) {
-          const idsConfigs = actividadesSeleccionadas.map(x => Number(x.id))
+        const actividadesAcreditadas = actividadesSeleccionadas.filter(acredita)
+        if (actividadesAcreditadas.length) {
+          const idsConfigs = actividadesAcreditadas.map(x => Number(x.id))
           const { data: pendientesAbiertas, error: pendientesConsultaError } = await supabase
             .from('mantenimiento_actividades_seguimiento')
             .select('id')
