@@ -1003,6 +1003,12 @@ const [
   const [modalCorregirObligacion,setModalCorregirObligacion]=useState(false)
   const [valoresCorregirObligacion,setValoresCorregirObligacion]=useState({})
   const [errorCorregirObligacion,setErrorCorregirObligacion]=useState('')
+  const [modalCorreccionConjunta,setModalCorreccionConjunta]=useState(false)
+  const [reciboCorreccionConjunta,setReciboCorreccionConjunta]=useState(null)
+  const [valoresCorreccionConjunta,setValoresCorreccionConjunta]=useState({})
+  const [motivoCorreccionConjunta,setMotivoCorreccionConjunta]=useState('')
+  const [confirmacionCorreccionConjunta,setConfirmacionCorreccionConjunta]=useState(false)
+  const [errorCorreccionConjunta,setErrorCorreccionConjunta]=useState('')
   const [reciboHistoricoEditando, setReciboHistoricoEditando] = useState(null)
   const [reciboParaAnular, setReciboParaAnular] = useState(null)
   const [motivoAnulacionRecibo, setMotivoAnulacionRecibo] = useState('')
@@ -2766,6 +2772,88 @@ const ingresosLibresFiltrados =
 
     ventana.document.close()
     ventana.focus()
+  }
+
+  // Corrección atómica: solo disponible para obligaciones íntegramente pagadas
+  // por un único recibo multiconcepto. La API revalida todo bajo bloqueo.
+  const recibosActivosDetalle = (detalleFinanciero?.recibos || [])
+    .filter(r => mayusculas(r.estado) === 'ACTIVO')
+  const componentesCuentaDetalle = detalleFinanciero?.cuenta?.detalles || detalleFinanciero?.detalles || []
+  const admiteCorreccionConjunta = (
+    detalleFinanciero?.cuenta?.estado === 'PAZ_Y_SALVO' &&
+    recibosActivosDetalle.length === 1 &&
+    componentesCuentaDetalle.length >= 2 &&
+    Number(recibosActivosDetalle[0]?.valor) === Number(detalleFinanciero?.cuenta?.valor_total)
+  )
+  const totalCorreccionConjunta = componentesCuentaDetalle.reduce((acc,d) => {
+    const valor = valoresCorreccionConjunta[String(d.id)]
+    return acc + (valor === '' || valor === undefined ? 0 : Number(valor))
+  }, 0)
+  const valoresCorreccionValidos = componentesCuentaDetalle.length >= 2 &&
+    componentesCuentaDetalle.every(d => {
+      const valor = valoresCorreccionConjunta[String(d.id)]
+      return valor !== '' && valor !== undefined && Number.isFinite(Number(valor)) &&
+        Number(valor) >= 0 && Math.round(Number(valor)*100) === Number(valor)*100
+    }) && Number.isFinite(totalCorreccionConjunta) && totalCorreccionConjunta > 0
+
+  function abrirCorreccionConjunta() {
+    if (procesando || !admiteCorreccionConjunta) return
+    setReciboCorreccionConjunta(recibosActivosDetalle[0])
+    setValoresCorreccionConjunta(Object.fromEntries(
+      componentesCuentaDetalle.map(d => [String(d.id), String(d.valor)])
+    ))
+    setMotivoCorreccionConjunta('')
+    setConfirmacionCorreccionConjunta(false)
+    setErrorCorreccionConjunta('')
+    setModalCorreccionConjunta(true)
+  }
+  function cerrarCorreccionConjunta() {
+    if (procesando) return
+    setModalCorreccionConjunta(false)
+    setReciboCorreccionConjunta(null)
+    setErrorCorreccionConjunta('')
+  }
+  async function guardarCorreccionConjunta() {
+    const cuentaId = detalleFinanciero?.cuenta?.id
+    if (procesando || !cuentaId || !reciboCorreccionConjunta ||
+        !valoresCorreccionValidos || motivoCorreccionConjunta.trim().length < 8 ||
+        !confirmacionCorreccionConjunta) return
+    if (totalCorreccionConjunta === Number(detalleFinanciero.cuenta.valor_total) &&
+        componentesCuentaDetalle.every(d => Number(valoresCorreccionConjunta[String(d.id)]) === Number(d.valor))) {
+      setErrorCorreccionConjunta('No se modificó ningún importe.')
+      return
+    }
+    setProcesando(true)
+    setErrorCorreccionConjunta('')
+    try {
+      await fetchJsonSeguro('/api/admin/caja/correccion-conjunta', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nit,
+          cuenta_id: cuentaId,
+          recibo_id: reciboCorreccionConjunta.id,
+          componentes: componentesCuentaDetalle.map(d => ({
+            id: d.id, valor: Number(valoresCorreccionConjunta[String(d.id)])
+          })),
+          valor_recibido: totalCorreccionConjunta,
+          motivo: motivoCorreccionConjunta.trim(),
+        }),
+      })
+      // La operación ya se guardó de forma atómica. Nunca volver a enviarla
+      // por un fallo de actualización de pantalla.
+      setModalCorreccionConjunta(false)
+      setReciboCorreccionConjunta(null)
+      setMensaje('Corrección conjunta guardada y auditada. El recibo y la obligación quedaron conciliados.')
+      try { setDetalleFinanciero(await consultarDetalleCuenta(cuentaId)) }
+      catch { setError('Corrección guardada. Cierre y abra nuevamente el detalle para actualizarlo.') }
+      try { await cargarCuentas() }
+      catch { setError('Corrección guardada. Pulse Actualizar para renovar la lista de obligaciones.') }
+    } catch (error) {
+      setErrorCorreccionConjunta(error?.message || 'No fue posible registrar la corrección conjunta.')
+    } finally {
+      setProcesando(false)
+    }
   }
 
   function abrirCorreccionObligacion(){
@@ -5350,6 +5438,72 @@ const ingresosLibresFiltrados =
       )}
 
       </div>
+      {modalCorreccionConjunta && detalleFinanciero?.cuenta && reciboCorreccionConjunta && (
+        <div className="fixed inset-0 z-[160] flex items-center justify-center bg-slate-950/65 p-3 sm:p-4">
+          <section role="dialog" aria-modal="true" aria-label="Corrección conjunta de obligación y recibo"
+            className="flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+            <div className="flex items-center justify-between gap-3 bg-[#246185] px-4 py-3 text-white">
+              <div>
+                <p className="text-[10px] font-semibold text-sky-100">CAJA · OPERACIÓN AUDITADA</p>
+                <h2 className="text-sm font-bold sm:text-base">Corregir obligación y recibo {numeroReciboCaja(reciboCorreccionConjunta)}</h2>
+              </div>
+              <button type="button" disabled={procesando} onClick={cerrarCorreccionConjunta}
+                aria-label="Cerrar corrección" className="rounded-lg border border-white/40 px-3 py-2 text-sm">×</button>
+            </div>
+            <div className="space-y-3 overflow-y-auto p-4 text-sm">
+              <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
+                Solo para un recibo activo totalmente aplicado a varios conceptos y caja sin cierre confirmado.
+                Se conservan matrícula, fecha, consecutivo y medio de pago. El dinero realmente recibido
+                debe corresponder a la suma de los valores corregidos.
+              </p>
+              <div className="grid grid-cols-2 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+                <div><span className="text-slate-500">Total registrado</span><p className="font-bold">{formatearMoneda(reciboCorreccionConjunta.valor)}</p></div>
+                <div><span className="text-slate-500">Total corregido</span><p className="font-bold text-emerald-800">{formatearMoneda(totalCorreccionConjunta)}</p></div>
+              </div>
+              {componentesCuentaDetalle.map(d => (
+                <label key={d.id} className="block space-y-1 text-xs font-semibold">
+                  <span>{d.concepto?.nombre || d.descripcion || 'Concepto'} · {(d.categorias || []).join(' / ')} *</span>
+                  <input type="number" min="0" step="0.01" required
+                    value={valoresCorreccionConjunta[String(d.id)] ?? ''}
+                    onChange={e => setValoresCorreccionConjunta(prev => ({...prev,[String(d.id)]: e.target.value}))}
+                    className="w-full rounded-lg border border-slate-300 p-2.5 text-sm"/>
+                  <span className="block font-normal text-slate-500">Registrado: {formatearMoneda(d.valor)}</span>
+                </label>
+              ))}
+              <label className="block text-xs font-semibold">
+                Motivo de corrección * (mínimo 8 caracteres)
+                <textarea rows={3} maxLength={500} value={motivoCorreccionConjunta}
+                  onChange={e => setMotivoCorreccionConjunta(e.target.value)}
+                  placeholder="Explique el error y confirme el valor efectivamente recibido."
+                  className="mt-1 w-full rounded-lg border border-slate-300 p-3 text-sm"/>
+              </label>
+              <label className="flex items-start gap-2 rounded-lg border border-slate-300 p-3 text-xs font-semibold">
+                <input type="checkbox" checked={confirmacionCorreccionConjunta}
+                  onChange={e => setConfirmacionCorreccionConjunta(e.target.checked)}
+                  className="mt-0.5 h-4 w-4"/>
+                Confirmo que el valor realmente recibido es {formatearMoneda(totalCorreccionConjunta)} y que
+                esta corrección corresponde a un error de registro, no a una devolución.
+              </label>
+              {!valoresCorreccionValidos && (
+                <p className="rounded-lg bg-amber-50 p-2 text-xs text-amber-800" role="status">
+                  Diligencie todos los conceptos con valores válidos. El total debe ser mayor que cero.
+                </p>
+              )}
+              {errorCorreccionConjunta && <p role="alert" className="rounded-lg bg-red-50 p-3 text-xs font-semibold text-red-800">{errorCorreccionConjunta}</p>}
+            </div>
+            <div className="flex justify-end gap-2 border-t border-slate-200 bg-slate-50 p-3">
+              <button type="button" disabled={procesando} onClick={cerrarCorreccionConjunta}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs">Cancelar</button>
+              <button type="button" onClick={guardarCorreccionConjunta}
+                disabled={procesando || !valoresCorreccionValidos ||
+                  motivoCorreccionConjunta.trim().length < 8 || !confirmacionCorreccionConjunta}
+                className="rounded-lg bg-[#246185] px-4 py-2 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-40">
+                {procesando ? 'Guardando...' : 'Guardar corrección conjunta'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
       {modalCorregirObligacion&&detalleFinanciero?.cuenta&&(
         <div className="fixed inset-0 z-[150] flex items-center justify-center bg-black/60 p-4">
           <section role="dialog" aria-modal="true" aria-label="Editar valores de obligación"
@@ -5742,7 +5896,13 @@ const ingresosLibresFiltrados =
                   <i className="fas fa-list-ul mr-2"></i>
                   Desglose de la obligación
                 </div>
-                <div className="flex justify-end border-x border-slate-200 bg-slate-50 p-2">
+                <div className="flex flex-wrap justify-end gap-2 border-x border-slate-200 bg-slate-50 p-2">
+                  {admiteCorreccionConjunta && (
+                    <button type="button" onClick={abrirCorreccionConjunta} disabled={procesando}
+                      className="rounded-lg border border-emerald-600 bg-emerald-50 px-3 py-1.5 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50">
+                      <i className="fas fa-file-invoice-dollar mr-1"/>Corregir obligación y recibo
+                    </button>
+                  )}
                   <button type="button" onClick={abrirCorreccionObligacion} disabled={procesando}
                     className="rounded-lg border border-sky-300 bg-white px-3 py-1.5 text-[10px] font-bold text-sky-800 hover:bg-sky-50">
                     <i className="fas fa-pen mr-1"/>Editar valores de obligación
